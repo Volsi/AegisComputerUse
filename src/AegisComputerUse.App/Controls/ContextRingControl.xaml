@@ -3,19 +3,19 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              Cursor="Hand"
              Height="28"
-             ToolTip="Использование контекстного окна модели (нажмите для деталей)">
+             ToolTip="Контекстное окно, потраченные токены, 5-часовой и недельный лимиты (нажмите для деталей)">
     <Border x:Name="RootBorder"
             BorderThickness="1"
             CornerRadius="14"
             Padding="9,4">
         <Border.Style>
             <Style TargetType="Border">
-                <Setter Property="Background" Value="Transparent"/>
-                <Setter Property="BorderBrush" Value="Transparent"/>
+                <Setter Property="Background" Value="#141822"/>
+                <Setter Property="BorderBrush" Value="#252C3B"/>
                 <Style.Triggers>
                     <Trigger Property="IsMouseOver" Value="True">
                         <Setter Property="Background" Value="#202532"/>
-                        <Setter Property="BorderBrush" Value="#2D3444"/>
+                        <Setter Property="BorderBrush" Value="#38BDF8"/>
                     </Trigger>
                 </Style.Triggers>
             </Style>
@@ -24,16 +24,35 @@
             <Grid Width="16" Height="16" Margin="0,0,7,0" VerticalAlignment="Center">
                 <Ellipse Stroke="#353B47" StrokeThickness="2.1"/>
                 <Path x:Name="ProgressArc"
-                      Stroke="#D1D5DB"
+                      Stroke="#38BDF8"
                       StrokeThickness="2.1"
                       StrokeStartLineCap="Round"
                       StrokeEndLineCap="Round"/>
             </Grid>
             <TextBlock x:Name="TokensLabel"
-                       Text="0"
-                       FontSize="12"
-                       Foreground="#A1A8B3"
+                       Text="0%"
+                       FontSize="11.5"
+                       FontWeight="SemiBold"
+                       Foreground="#E2E8F0"
                        VerticalAlignment="Center"/>
+            <TextBlock x:Name="ContextFractionLabel"
+                       Text="• 0 / 1M"
+                       FontSize="11"
+                       Foreground="#8B94A6"
+                       Margin="5,0,0,0"
+                       VerticalAlignment="Center"/>
+            <Border x:Name="FiveHourPill"
+                    Background="#1B2333"
+                    CornerRadius="7"
+                    Padding="5,1"
+                    Margin="7,0,0,0"
+                    VerticalAlignment="Center">
+                <TextBlock x:Name="FiveHourPillText"
+                           Text="5ч: 0%"
+                           FontSize="10"
+                           FontWeight="Medium"
+                           Foreground="#7DD3FC"/>
+            </Border>
         </StackPanel>
     </Border>
 </UserControl>

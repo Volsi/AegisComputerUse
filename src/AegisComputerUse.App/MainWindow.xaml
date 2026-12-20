@@ -1060,21 +1060,21 @@
                                         </UniformGrid>
 
                                         <!-- Step 2: API Key Input First! -->
-                                        <TextBlock Text="2. API-ключ (хранится зашифрованным в RAM/DPAPI)" FontSize="11.5" Foreground="#8B94A6" Margin="0,2,0,6"/>
+                                        <TextBlock Text="2. API-ключ — вставьте ключ, чтобы открыть доступ ко всем моделям этого ключа" FontSize="11.5" Foreground="#8B94A6" Margin="0,2,0,6"/>
                                         <Grid Margin="0,0,0,10">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <PasswordBox x:Name="SettingsApiKeyBox" ToolTip="API-ключ никогда не сохраняется в открытом виде и не попадает в логи"/>
+                                            <PasswordBox x:Name="SettingsApiKeyBox" PasswordChanged="OnSettingsApiKeyChanged" ToolTip="Вставьте API-ключ (AIza... / sk-... / sk-ant-...) — провайдер определится автоматически"/>
                                             <Button x:Name="LoadModelsFromKeyBtn"
                                                     Grid.Column="1"
-                                                    Content="⚡ Определить доступные модели"
+                                                    Content="🔑 Подключить ключ и модели"
                                                     Style="{StaticResource PrimaryButton}"
                                                     Padding="12,7"
                                                     Margin="8,0,0,0"
                                                     FontSize="12"
-                                                    ToolTip="Автоматически опросить провайдера по ключу и отобразить доступные нейросети"
+                                                    ToolTip="Автоматически определить и подключить все модели, доступные по этому API-ключу"
                                                     Click="OnLoadModelsFromKeyClick"/>
                                         </Grid>
 
@@ -1083,6 +1083,15 @@
                                             <Grid Margin="0,0,0,6">
                                                 <TextBlock Text="3. Доступные нейросети по вашему ключу" FontSize="11.5" FontWeight="SemiBold" Foreground="#ECEEF2" VerticalAlignment="Center"/>
                                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                                    <Button x:Name="ConnectAllDetectedModelsBtn"
+                                                            Content="⚡ Подключить все"
+                                                            Style="{StaticResource DarkButton}"
+                                                            Padding="7,2"
+                                                            FontSize="10.5"
+                                                            Margin="0,0,6,0"
+                                                            Visibility="Collapsed"
+                                                            Click="OnConnectAllDetectedModelsClick"
+                                                            ToolTip="Подключить все обнаруженные модели этого ключа сразу"/>
                                                     <Button x:Name="ToggleCollapseDetectedModelsBtn"
                                                             Content="▲ Свернуть"
                                                             Style="{StaticResource GhostPillButton}"
@@ -1239,6 +1248,7 @@
                                             <Button Content="Системный" Style="{StaticResource GhostPillButton}" FontSize="11" Padding="6,3" Margin="0,0,6,6" Click="OnPresetProxySystemClick"/>
                                             <Button Content="Сбросить" Style="{StaticResource GhostPillButton}" FontSize="11" Padding="6,3" Margin="0,0,6,6" Click="OnPresetProxyClearClick"/>
                                             <Button Content="🚀 Запустить Gateway" Style="{StaticResource GhostPillButton}" FontSize="11" Padding="6,3" Margin="0,0,6,6" Click="OnLaunchGatewayClick" ToolTip="Запустить Antigravity Gateway в фоновом режиме"/>
+                                            <Button Content="🌐 Окно шлюза" Style="{StaticResource DarkButton}" FontSize="11" Padding="7,3" Margin="0,0,6,6" Click="OnOpenGatewayWindowClick" ToolTip="Открыть встроенное окно настройки и проверки шлюза Aegis Gateway"/>
                                         </WrapPanel>
                                     </StackPanel>
                                 </Border>
@@ -1449,47 +1459,55 @@
                                 Click="OnPopupGoToAddModelClick"/>
                     </StackPanel>
 
-                    <!-- Added Model Rows ONLY -->
-                    <ItemsControl x:Name="ModelRowsControl">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <Button Style="{StaticResource PopupRowButton}"
-                                        Background="{Binding RowBackground}"
-                                        Padding="10,7"
-                                        Tag="{Binding}"
-                                        MouseEnter="OnModelRowMouseEnter"
-                                        Click="OnModelRowClick">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                        </Grid.ColumnDefinitions>
+                    <!-- Added Model Rows (Scrollable when key unlocks many models) -->
+                    <ScrollViewer MaxHeight="340" VerticalScrollBarVisibility="Auto">
+                        <ItemsControl x:Name="ModelRowsControl">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Button Style="{StaticResource PopupRowButton}"
+                                            Background="{Binding RowBackground}"
+                                            Padding="10,7"
+                                            Tag="{Binding}"
+                                            MouseEnter="OnModelRowMouseEnter"
+                                            Click="OnModelRowClick">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
 
-                                        <TextBlock Text="{Binding DisplayName}"
-                                                   FontSize="12.5"
-                                                   FontWeight="{Binding DisplayWeight}"
-                                                   Foreground="#ECEEF2"
-                                                   VerticalAlignment="Center"/>
+                                            <Border Background="#1B2231" CornerRadius="4" Padding="5,1" Margin="0,0,7,0" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding ProviderShort}" FontSize="9.5" FontWeight="SemiBold" Foreground="#7DD3FC"/>
+                                            </Border>
 
-                                        <TextBlock Grid.Column="1"
-                                                   Text="{Binding ThinkingBadge}"
-                                                   FontSize="12"
-                                                   Foreground="#8B94A6"
-                                                   Margin="7,0,0,0"
-                                                   VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="1"
+                                                       Text="{Binding DisplayName}"
+                                                       FontSize="12.5"
+                                                       FontWeight="{Binding DisplayWeight}"
+                                                       Foreground="#ECEEF2"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       VerticalAlignment="Center"/>
 
-                                        <TextBlock Grid.Column="3"
-                                                   Text="›"
-                                                   FontSize="14"
-                                                   Foreground="#9CA3AF"
-                                                   VerticalAlignment="Center"/>
-                                    </Grid>
-                                </Button>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
+                                            <TextBlock Grid.Column="2"
+                                                       Text="{Binding ThinkingBadge}"
+                                                       FontSize="11.5"
+                                                       Foreground="#8B94A6"
+                                                       Margin="7,0,6,0"
+                                                       VerticalAlignment="Center"/>
+
+                                            <TextBlock Grid.Column="3"
+                                                       Text="›"
+                                                       FontSize="14"
+                                                       Foreground="#9CA3AF"
+                                                       VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
 
                     <Border Height="1" Background="#252A36" Margin="6,4"/>
 
@@ -1563,7 +1581,7 @@
             </Border>
         </Popup>
 
-        <!-- POPUP 4: Context Usage Details Popover -->
+        <!-- POPUP 4: Context Window & Quotas Dashboard Popover -->
         <Popup x:Name="UsagePopup"
                PlacementTarget="{Binding ElementName=ContextRing}"
                Placement="Top"
@@ -1571,60 +1589,151 @@
                AllowsTransparency="True"
                StaysOpen="True"
                PreviewKeyDown="OnPopupPreviewKeyDown">
-            <Border Background="#161922"
-                    BorderBrush="#2A303E"
+            <Border Background="#151923"
+                    BorderBrush="#2A3244"
                     BorderThickness="1"
-                    CornerRadius="12"
-                    Width="290"
-                    Padding="14">
+                    CornerRadius="14"
+                    Width="370"
+                    MaxHeight="520"
+                    Padding="15">
                 <Border.Effect>
-                    <DropShadowEffect BlurRadius="22" ShadowDepth="5" Opacity="0.55" Color="#000000"/>
+                    <DropShadowEffect BlurRadius="26" ShadowDepth="6" Opacity="0.6" Color="#000000"/>
                 </Border.Effect>
 
-                <StackPanel>
-                    <Grid Margin="0,0,0,8">
-                        <TextBlock Text="Использование контекста" FontWeight="SemiBold" FontSize="13"/>
-                        <TextBlock x:Name="UsagePercentText" Text="0%" Foreground="#38BDF8" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Right"/>
-                    </Grid>
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                        <!-- Section 1: Context Window -->
+                        <Grid Margin="0,0,0,6">
+                            <StackPanel>
+                                <TextBlock Text="Контекстное окно (Context Window)" FontWeight="SemiBold" FontSize="13" Foreground="#F1F5F9"/>
+                                <TextBlock x:Name="UsageActiveModelText" Text="Модель не выбрана" FontSize="11" Foreground="#8B94A6"/>
+                            </StackPanel>
+                            <TextBlock x:Name="UsagePercentText" Text="0%" Foreground="#38BDF8" FontSize="13" FontWeight="Bold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        </Grid>
 
-                    <ProgressBar x:Name="UsageProgressBar"
-                                 Height="6"
-                                 Minimum="0"
-                                 Maximum="100"
-                                 Value="0"
-                                 Background="#242936"
-                                 Foreground="#38BDF8"
-                                 BorderThickness="0"
-                                 Margin="0,0,0,12"/>
+                        <ProgressBar x:Name="UsageProgressBar"
+                                     Height="7"
+                                     Minimum="0"
+                                     Maximum="100"
+                                     Value="0"
+                                     Background="#242936"
+                                     Foreground="#38BDF8"
+                                     BorderThickness="0"
+                                     Margin="0,0,0,10"/>
 
-                    <Grid Margin="0,0,0,5">
-                        <TextBlock Text="Вход (Prompt):" Foreground="#8B94A6" FontSize="12"/>
-                        <TextBlock x:Name="UsagePromptText" Text="0" FontSize="12" HorizontalAlignment="Right"/>
-                    </Grid>
-                    <Grid Margin="0,0,0,5">
-                        <TextBlock Text="Ответ (Output):" Foreground="#8B94A6" FontSize="12"/>
-                        <TextBlock x:Name="UsageOutputText" Text="0" FontSize="12" HorizontalAlignment="Right"/>
-                    </Grid>
-                    <Grid Margin="0,0,0,5">
-                        <TextBlock Text="Размышления (Thoughts):" Foreground="#8B94A6" FontSize="12"/>
-                        <TextBlock x:Name="UsageThoughtsText" Text="0" FontSize="12" HorizontalAlignment="Right"/>
-                    </Grid>
-                    <Grid Margin="0,0,0,8">
-                        <TextBlock Text="Кэшировано (Cached):" Foreground="#8B94A6" FontSize="12"/>
-                        <TextBlock x:Name="UsageCachedText" Text="0" FontSize="12" Foreground="#34D399" HorizontalAlignment="Right"/>
-                    </Grid>
+                        <Grid Margin="0,0,0,4">
+                            <TextBlock Text="Текущее окно чата:" FontWeight="SemiBold" FontSize="11.5" Foreground="#E2E8F0"/>
+                            <TextBlock x:Name="UsageWindowTotalText" Text="0 / 1 048 576" FontWeight="SemiBold" FontSize="11.5" Foreground="#E2E8F0" HorizontalAlignment="Right"/>
+                        </Grid>
+                        <Grid Margin="0,0,0,3">
+                            <TextBlock Text="Вход (Prompt) / Ответ (Output):" Foreground="#8B94A6" FontSize="11.5"/>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <TextBlock x:Name="UsagePromptText" Text="0" FontSize="11.5" Foreground="#CBD5E1"/>
+                                <TextBlock Text=" / " FontSize="11.5" Foreground="#64748B"/>
+                                <TextBlock x:Name="UsageOutputText" Text="0" FontSize="11.5" Foreground="#CBD5E1"/>
+                            </StackPanel>
+                        </Grid>
+                        <Grid Margin="0,0,0,3">
+                            <TextBlock Text="Размышления (Thoughts) / Кэш:" Foreground="#8B94A6" FontSize="11.5"/>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <TextBlock x:Name="UsageThoughtsText" Text="0" FontSize="11.5" Foreground="#CBD5E1"/>
+                                <TextBlock Text=" / " FontSize="11.5" Foreground="#64748B"/>
+                                <TextBlock x:Name="UsageCachedText" Text="0" FontSize="11.5" Foreground="#34D399"/>
+                            </StackPanel>
+                        </Grid>
+                        <Grid Margin="0,0,0,8">
+                            <TextBlock Text="Потрачено токенов за сессию:" Foreground="#8B94A6" FontSize="11.5"/>
+                            <TextBlock x:Name="UsageSessionTotalText" Text="0 токенов" Foreground="#F1F5F9" FontWeight="Medium" FontSize="11.5" HorizontalAlignment="Right"/>
+                        </Grid>
 
-                    <Border Height="1" Background="#252A36" Margin="0,2,0,8"/>
+                        <Border Height="1" Background="#252C3B" Margin="0,2,0,10"/>
 
-                    <Grid Margin="0,0,0,4">
-                        <TextBlock Text="Текущее окно:" FontWeight="SemiBold" FontSize="12"/>
-                        <TextBlock x:Name="UsageWindowTotalText" Text="0 / 1 048 576" FontWeight="SemiBold" FontSize="12" HorizontalAlignment="Right"/>
-                    </Grid>
-                    <Grid>
-                        <TextBlock Text="Суммарно за сессию:" Foreground="#8B94A6" FontSize="11.5"/>
-                        <TextBlock x:Name="UsageSessionTotalText" Text="0" Foreground="#8B94A6" FontSize="11.5" HorizontalAlignment="Right"/>
-                    </Grid>
-                </StackPanel>
+                        <!-- Section 2: 5-Hour & Weekly Limits -->
+                        <TextBlock Text="Лимиты текущей модели (5ч и неделя)" FontWeight="SemiBold" FontSize="12.5" Foreground="#F1F5F9" Margin="0,0,0,8"/>
+
+                        <!-- 5-Hour Rolling Limit -->
+                        <Grid Margin="0,0,0,4">
+                            <TextBlock Text="⏱ 5-часовой лимит" FontSize="11.5" Foreground="#CBD5E1"/>
+                            <TextBlock x:Name="FiveHourSummaryText" Text="0% • сброс: активен" FontSize="11" Foreground="#7DD3FC" HorizontalAlignment="Right"/>
+                        </Grid>
+                        <ProgressBar x:Name="FiveHourProgressBar"
+                                     Height="6"
+                                     Minimum="0"
+                                     Maximum="100"
+                                     Value="0"
+                                     Background="#242936"
+                                     Foreground="#38BDF8"
+                                     BorderThickness="0"
+                                     Margin="0,0,0,3"/>
+                        <TextBlock x:Name="FiveHourDetailText" Text="0 / 150 запр. • 0 / 1M токенов" FontSize="10.5" Foreground="#8B94A6" Margin="0,0,0,9"/>
+
+                        <!-- Weekly Rolling Limit -->
+                        <Grid Margin="0,0,0,4">
+                            <TextBlock Text="📅 Недельный лимит (7 дней)" FontSize="11.5" Foreground="#CBD5E1"/>
+                            <TextBlock x:Name="WeeklySummaryText" Text="0% • сброс: активен" FontSize="11" Foreground="#A78BFA" HorizontalAlignment="Right"/>
+                        </Grid>
+                        <ProgressBar x:Name="WeeklyProgressBar"
+                                     Height="6"
+                                     Minimum="0"
+                                     Maximum="100"
+                                     Value="0"
+                                     Background="#242936"
+                                     Foreground="#A78BFA"
+                                     BorderThickness="0"
+                                     Margin="0,0,0,3"/>
+                        <TextBlock x:Name="WeeklyDetailText" Text="0 / 1 000 запр. • 0 / 7M токенов" FontSize="10.5" Foreground="#8B94A6" Margin="0,0,0,10"/>
+
+                        <Border Height="1" Background="#252C3B" Margin="0,0,0,9"/>
+
+                        <!-- Section 3: Other Models by Key (Gemini + Non-Gemini) -->
+                        <Grid Margin="0,0,0,6">
+                            <TextBlock Text="Другие модели (Gemini и не-Gemini)" FontWeight="SemiBold" FontSize="12" Foreground="#F1F5F9"/>
+                            <TextBlock x:Name="OtherModelsCountText" Text="0" FontSize="11" Foreground="#8B94A6" HorizontalAlignment="Right"/>
+                        </Grid>
+
+                        <TextBlock x:Name="OtherModelsEmptyText"
+                                   Text="Подключите ключ в Настройках — здесь появятся лимиты и расход по всем доступным моделям."
+                                   FontSize="11"
+                                   Foreground="#6B7280"
+                                   TextWrapping="Wrap"
+                                   Margin="0,0,0,4"/>
+
+                        <ItemsControl x:Name="QuotaOtherModelsList">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Background="#11151F" BorderBrush="#232A3A" BorderThickness="1" CornerRadius="8" Padding="9,7" Margin="0,0,0,6">
+                                        <StackPanel>
+                                            <Grid Margin="0,0,0,4">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <Border Background="{Binding ProviderBadgeBg}" CornerRadius="4" Padding="5,1" Margin="0,0,6,0" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding ProviderBadge}" FontSize="9.5" FontWeight="SemiBold" Foreground="{Binding ProviderBadgeFg}"/>
+                                                    </Border>
+                                                    <TextBlock Text="{Binding DisplayName}" FontSize="11.5" FontWeight="Medium" Foreground="#E2E8F0" VerticalAlignment="Center"/>
+                                                </StackPanel>
+                                                <TextBlock Text="{Binding TokensText}" FontSize="10.5" Foreground="#94A3B8" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                            </Grid>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="10"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0">
+                                                    <TextBlock Text="{Binding FiveHourLabel}" FontSize="10" Foreground="#7DD3FC" Margin="0,0,0,2"/>
+                                                    <ProgressBar Height="4" Minimum="0" Maximum="100" Value="{Binding FiveHourPercent}" Background="#242936" Foreground="#38BDF8" BorderThickness="0"/>
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="2">
+                                                    <TextBlock Text="{Binding WeeklyLabel}" FontSize="10" Foreground="#C4B5FD" Margin="0,0,0,2"/>
+                                                    <ProgressBar Height="4" Minimum="0" Maximum="100" Value="{Binding WeeklyPercent}" Background="#242936" Foreground="#A78BFA" BorderThickness="0"/>
+                                                </StackPanel>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </ScrollViewer>
             </Border>
         </Popup>
         </Grid>

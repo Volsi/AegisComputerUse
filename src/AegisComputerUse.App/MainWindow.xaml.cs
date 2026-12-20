@@ -82,6 +82,8 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<ChatSessionItem> _chatSessions = [];
     private ChatSessionItem? _activeSession;
     private readonly ObservableCollection<DetectedModelCardItem> _detectedModels = [];
+    private readonly ObservableCollection<OtherModelQuotaCard> _quotaOtherModels = [];
+    private readonly UsageQuotaTracker _quotaTracker = new();
     private bool _isSidebarCollapsed;
     private readonly ObservableCollection<ModelMenuItem> _popupModelItems = [];
     private readonly ObservableCollection<ConfiguredModelViewItem> _settingsModelItems = [];
@@ -146,6 +148,7 @@ public partial class MainWindow : Window
         ChatItems.ItemsSource = _chatEntries;
         ChatSessionsList.ItemsSource = _chatSessions;
         DetectedModelsList.ItemsSource = _detectedModels;
+        QuotaOtherModelsList.ItemsSource = _quotaOtherModels;
         ModelRowsControl.ItemsSource = _popupModelItems;
         ConfiguredModelsList.ItemsSource = _settingsModelItems;
         WindowScopeRows.ItemsSource = _scopeItems;
@@ -405,12 +408,48 @@ public partial class MainWindow : Window
     {
         if (sender is Button { Tag: string tag } && Enum.TryParse<AiProviderKind>(tag, out var provider))
         {
-            _selectedSettingsProvider = provider;
+            SelectSettingsProvider(provider, clearDetected: true);
+        }
+    }
+
+    private void SelectSettingsProvider(AiProviderKind provider, bool clearDetected)
+    {
+        _selectedSettingsProvider = provider;
+        if (ProviderGoogleBtn is not null)
             ProviderGoogleBtn.Style = (Style)FindResource(provider == AiProviderKind.GoogleGemini ? "PrimaryButton" : "DarkButton");
+        if (ProviderOpenAiBtn is not null)
             ProviderOpenAiBtn.Style = (Style)FindResource(provider == AiProviderKind.OpenAI ? "PrimaryButton" : "DarkButton");
+        if (ProviderAnthropicBtn is not null)
             ProviderAnthropicBtn.Style = (Style)FindResource(provider == AiProviderKind.Anthropic ? "PrimaryButton" : "DarkButton");
+        if (clearDetected)
+        {
             _detectedModels.Clear();
-            PopulateProviderVersions(provider);
+            if (ConnectAllDetectedModelsBtn is not null)
+                ConnectAllDetectedModelsBtn.Visibility = Visibility.Collapsed;
+        }
+        PopulateProviderVersions(provider);
+    }
+
+    private void OnSettingsApiKeyChanged(object sender, RoutedEventArgs e)
+    {
+        if (SettingsApiKeyBox is null || SettingsApiKeyBox.SecurePassword.Length < 6)
+            return;
+
+        AiProviderKind? detected = UseSecureStringCharsResult(SettingsApiKeyBox.SecurePassword, chars =>
+        {
+            var span = chars.Trim();
+            if (span.StartsWith("AIza", StringComparison.Ordinal))
+                return (AiProviderKind?)AiProviderKind.GoogleGemini;
+            if (span.StartsWith("sk-ant-", StringComparison.OrdinalIgnoreCase))
+                return AiProviderKind.Anthropic;
+            if (span.StartsWith("sk-", StringComparison.OrdinalIgnoreCase))
+                return AiProviderKind.OpenAI;
+            return null;
+        });
+
+        if (detected.HasValue && detected.Value != _selectedSettingsProvider)
+        {
+            SelectSettingsProvider(detected.Value, clearDetected: false);
         }
     }
 
@@ -644,7 +683,19 @@ public partial class MainWindow : Window
                 ));
             }
 
-            SettingsAddSuccessText.Text = $"✓ Найдено {discovered.Count} доступных нейросетей по вашему ключу! Нажмите «⚡ Подключить» на любой карточке.";
+            if (ConnectAllDetectedModelsBtn is not null)
+                ConnectAllDetectedModelsBtn.Visibility = _detectedModels.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+            // Automatically connect ALL available models for this key so the user can switch freely without adding 1-by-1!
+            int addedCount = ConnectAllModelsForCurrentKey(targetProvider, discovered);
+            if (addedCount > 0)
+            {
+                SettingsAddSuccessText.Text = $"✓ Ключ подключён! Автоматически открыт доступ к {addedCount} моделям ({AiProviderCatalog.GetProviderDisplayName(targetProvider)}). Выбирайте любую в списке моделей в чате.";
+            }
+            else
+            {
+                SettingsAddSuccessText.Text = $"✓ Найдено {discovered.Count} доступных нейросетей по вашему ключу! Нажмите «⚡ Подключить» на любой карточке.";
+            }
             SettingsAddSuccessText.Visibility = Visibility.Visible;
             UpdateDetectedModelsCollapseButton();
         }
@@ -665,9 +716,98 @@ public partial class MainWindow : Window
         }
         finally
         {
-            LoadModelsFromKeyBtn.Content = "⚡ Определить доступные модели";
+            LoadModelsFromKeyBtn.Content = "🔑 Подключить ключ и модели";
             LoadModelsFromKeyBtn.IsEnabled = true;
         }
+    }
+
+    private void OnConnectAllDetectedModelsClick(object sender, RoutedEventArgs e)
+    {
+        SettingsAddErrorText.Visibility = Visibility.Collapsed;
+        SettingsAddSuccessText.Visibility = Visibility.Collapsed;
+        if (_detectedModels.Count == 0) return;
+
+        var items = _detectedModels.Select(d => d.CatalogItem).ToList();
+        int count = ConnectAllModelsForCurrentKey(_selectedSettingsProvider, items);
+        if (count > 0)
+        {
+            SettingsAddSuccessText.Text = $"✓ Подключено {count} моделей по вашему ключу! Теперь все они доступны в выпадающем списке чата.";
+            SettingsAddSuccessText.Visibility = Visibility.Visible;
+        }
+    }
+
+    private int ConnectAllModelsForCurrentKey(AiProviderKind provider, IReadOnlyList<ProviderModelCatalogItem> discovered)
+    {
+        if (SettingsApiKeyBox.SecurePassword.Length == 0 || discovered.Count == 0)
+            return 0;
+
+        bool persist = SettingsPersistVaultCheck.IsChecked == true;
+        if (persist && _multiVault.VaultExists && _multiVault.RequiresPassphrase() && SettingsMasterPassBox.SecurePassword.Length == 0)
+        {
+            // Keep RAM-only if vault is locked by passphrase and user hasn't entered it yet
+            persist = false;
+        }
+
+        // Take top 16 distinct models so dropdown stays clean & fast
+        var modelsToConnect = discovered.Take(16).ToList();
+        ConfiguredModelEntry? preferredActive = null;
+
+        foreach (var item in modelsToConnect)
+        {
+            for (int i = _configuredModels.Count - 1; i >= 0; i--)
+            {
+                var existing = _configuredModels[i];
+                if (existing.Provider == provider &&
+                    string.Equals(existing.ModelId, item.ModelId, StringComparison.OrdinalIgnoreCase))
+                {
+                    existing.Dispose();
+                    _configuredModels.RemoveAt(i);
+                }
+            }
+
+            SealedSecret sealedKey = CreateTransientSealedSecretWithoutClearing(SettingsApiKeyBox);
+            var entry = new ConfiguredModelEntry(
+                Guid.NewGuid().ToString("N"),
+                provider,
+                item.ModelId,
+                item.DisplayName,
+                "MEDIUM",
+                persist,
+                sealedKey);
+
+            _configuredModels.Add(entry);
+
+            if (preferredActive is null)
+            {
+                preferredActive = entry;
+            }
+            else if (provider == AiProviderKind.GoogleGemini &&
+                     item.ModelId.Contains("flash-lite", StringComparison.OrdinalIgnoreCase))
+            {
+                preferredActive = entry;
+            }
+        }
+
+        if (_activeModel is null || !_configuredModels.Contains(_activeModel))
+        {
+            _activeModel = preferredActive ?? _configuredModels.FirstOrDefault();
+        }
+
+        if (persist)
+        {
+            try { SavePersistedEntriesFromSettingsPassphrase(); } catch { }
+        }
+
+        RefreshConfiguredModelsUi();
+        RefreshUnifiedSelectorUi();
+        UpdateUsageUi();
+
+        AddStatusCard(
+            "КЛЮЧ ПОДКЛЮЧЁН",
+            $"{AiProviderCatalog.GetProviderDisplayName(provider)}: открыт доступ к {modelsToConnect.Count} моделям. Активна: {_activeModel?.DisplayName}.",
+            "#10B981", "#0D201A", "#164E3A", "🔑");
+
+        return modelsToConnect.Count;
     }
 
     private void OnSettingsVersionChanged(object sender, SelectionChangedEventArgs e)
@@ -1118,13 +1258,21 @@ public partial class MainWindow : Window
             QuickChatModeBtn.Style = (Style)FindResource(!cuEnabled ? "PrimaryButton" : "DarkButton");
         }
 
-        // ONLY models explicitly added by the user!
+        // ONLY models unlocked by the user's connected keys!
         _popupModelItems.Clear();
         foreach (var entry in _configuredModels)
         {
             bool isSelected = ReferenceEquals(entry, _activeModel);
+            string provShort = entry.Provider switch
+            {
+                AiProviderKind.GoogleGemini => "Gemini",
+                AiProviderKind.OpenAI => "OpenAI",
+                AiProviderKind.Anthropic => "Claude",
+                _ => entry.Provider.ToString()
+            };
             _popupModelItems.Add(new ModelMenuItem(
                 entry.EntryId,
+                provShort,
                 entry.DisplayName,
                 isSelected ? FormatThinkingLabel(entry.ThinkingLevel) : string.Empty,
                 entry.ThinkingLevel,
@@ -1439,9 +1587,18 @@ public partial class MainWindow : Window
         int thoughts = _lastUsage?.ThoughtsTokens ?? 0;
         int cached = _lastUsage?.CachedTokens ?? 0;
 
-        ContextRing.UpdateUsage(windowTotal, contextLimit);
+        AiProviderKind activeProvider = _activeModel?.Provider ?? AiProviderKind.GoogleGemini;
+        string activeModelId = _activeModel?.ModelId ?? "gemini-flash-lite-latest";
+        string activeDisplay = _activeModel?.DisplayName ?? "Модель не выбрана";
+
+        ModelQuotaSnapshot activeSnap = _quotaTracker.GetModelSnapshot(activeProvider, activeModelId, activeDisplay);
+
+        ContextRing.UpdateUsage(windowTotal, contextLimit, activeSnap.FiveHourPercent);
 
         double pct = Math.Clamp((double)windowTotal * 100.0 / Math.Max(1, contextLimit), 0.0, 100.0);
+        UsageActiveModelText.Text = _activeModel is not null
+            ? $"{AiProviderCatalog.GetProviderDisplayName(activeProvider)} • {activeDisplay}"
+            : "Подключите API-ключ в Настройках";
         UsageProgressBar.Value = pct;
         UsagePercentText.Text = $"{pct:0.#}%";
         UsagePromptText.Text = prompt.ToString("N0");
@@ -1450,6 +1607,59 @@ public partial class MainWindow : Window
         UsageCachedText.Text = cached.ToString("N0");
         UsageWindowTotalText.Text = $"{windowTotal:N0} / {contextLimit:N0}";
         UsageSessionTotalText.Text = $"{_sessionCumulativeTokens:N0} токенов";
+
+        // 5-Hour & Weekly Limits for active model
+        FiveHourProgressBar.Value = activeSnap.FiveHourPercent;
+        FiveHourProgressBar.Foreground = activeSnap.FiveHourPercent >= 85
+            ? BrushFromHex("#EF4444")
+            : activeSnap.FiveHourPercent >= 60 ? BrushFromHex("#F59E0B") : BrushFromHex("#38BDF8");
+        FiveHourSummaryText.Text = $"{activeSnap.FiveHourPercent:0.#}% • сброс: {UsageQuotaTracker.FormatResetCountdown(activeSnap.FiveHourResetIn)}";
+        FiveHourDetailText.Text = $"{activeSnap.FiveHourRequests:N0} / {activeSnap.FiveHourRequestLimit:N0} запр. • {Controls.ContextRingControl.FormatCompactTokens(activeSnap.FiveHourTokens)} / {Controls.ContextRingControl.FormatCompactLimit(activeSnap.FiveHourTokenLimit)} токенов";
+
+        WeeklyProgressBar.Value = activeSnap.WeeklyPercent;
+        WeeklyProgressBar.Foreground = activeSnap.WeeklyPercent >= 85
+            ? BrushFromHex("#EF4444")
+            : activeSnap.WeeklyPercent >= 60 ? BrushFromHex("#F59E0B") : BrushFromHex("#A78BFA");
+        WeeklySummaryText.Text = $"{activeSnap.WeeklyPercent:0.#}% • сброс: {UsageQuotaTracker.FormatResetCountdown(activeSnap.WeeklyResetIn)}";
+        WeeklyDetailText.Text = $"{activeSnap.WeeklyRequests:N0} / {activeSnap.WeeklyRequestLimit:N0} запр. • {Controls.ContextRingControl.FormatCompactTokens(activeSnap.WeeklyTokens)} / {Controls.ContextRingControl.FormatCompactLimit(activeSnap.WeeklyTokenLimit)} токенов";
+
+        // Other models (same key + non-Gemini models)
+        var knownModels = _configuredModels
+            .Select(m => (m.Provider, m.ModelId, m.DisplayName))
+            .ToList();
+        var allSnapshots = _quotaTracker.GetAllTrackedSnapshots(knownModels);
+
+        _quotaOtherModels.Clear();
+        foreach (var snap in allSnapshots)
+        {
+            if (snap.Provider == activeProvider &&
+                string.Equals(snap.ModelId, activeModelId, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            (string badge, string bgHex, string fgHex) = snap.Provider switch
+            {
+                AiProviderKind.GoogleGemini => ("Gemini", "#10283E", "#7DD3FC"),
+                AiProviderKind.OpenAI => ("OpenAI", "#112E26", "#34D399"),
+                AiProviderKind.Anthropic => ("Claude", "#2F1F12", "#FBBF24"),
+                _ => (snap.Provider.ToString(), "#1F2937", "#CBD5E1")
+            };
+
+            _quotaOtherModels.Add(new OtherModelQuotaCard(
+                ProviderBadge: badge,
+                ProviderBadgeBg: BrushFromHex(bgHex),
+                ProviderBadgeFg: BrushFromHex(fgHex),
+                DisplayName: snap.DisplayName,
+                TokensText: $"{Controls.ContextRingControl.FormatCompactTokens(snap.WeeklyTokens)} / 7д",
+                FiveHourLabel: $"5ч: {snap.FiveHourPercent:0.#}% ({snap.FiveHourRequests}/{snap.FiveHourRequestLimit})",
+                FiveHourPercent: snap.FiveHourPercent,
+                WeeklyLabel: $"7д: {snap.WeeklyPercent:0.#}% ({snap.WeeklyRequests}/{snap.WeeklyRequestLimit})",
+                WeeklyPercent: snap.WeeklyPercent));
+        }
+
+        OtherModelsCountText.Text = _quotaOtherModels.Count.ToString();
+        OtherModelsEmptyText.Visibility = _quotaOtherModels.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private static string FormatThinkingLabel(string level) => level switch
@@ -2266,6 +2476,23 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnOpenGatewayWindowClick(object sender, RoutedEventArgs e)
+    {
+        var (savedProxy, showOnStartup) = GatewayLauncherWindow.LoadGatewaySettings();
+        string currentProxy = string.IsNullOrWhiteSpace(SettingsProxyBox.Text) ? savedProxy ?? string.Empty : SettingsProxyBox.Text.Trim();
+        var win = new GatewayLauncherWindow(currentProxy, showOnStartup) { Owner = this };
+        if (win.ShowDialog() == true)
+        {
+            SettingsProxyBox.Text = win.SelectedProxyUrl ?? string.Empty;
+            GeminiApiClient.GlobalProxyUrl = win.SelectedProxyUrl;
+            SaveAppSettings();
+            SettingsAddSuccessText.Text = string.IsNullOrWhiteSpace(win.SelectedProxyUrl)
+                ? "✓ Применено системное / прямое подключение из окна шлюза."
+                : $"✓ Шлюз обновлён: {win.SelectedProxyUrl}";
+            SettingsAddSuccessText.Visibility = Visibility.Visible;
+        }
+    }
+
     private void OnPresetProxyHappClick(object sender, RoutedEventArgs e)
     {
         SettingsProxyBox.Text = "http://127.0.0.1:10809";
@@ -2398,9 +2625,12 @@ public partial class MainWindow : Window
 
             int steps = int.TryParse(MaxStepsBox?.Text, out int s) && s >= 1 && s <= 30 ? s : 25;
 
+            var (_, showGatewayOnStartup) = GatewayLauncherWindow.LoadGatewaySettings();
+
             var node = new JsonObject
             {
                 ["proxy"] = SettingsProxyBox?.Text.Trim() ?? string.Empty,
+                ["showGatewayOnStartup"] = showGatewayOnStartup,
                 ["autoFallback"] = AutoFallbackOnOverloadCheck?.IsChecked ?? false,
                 ["autoSendVoice"] = AutoSendVoiceCheck?.IsChecked ?? false,
                 ["liveVoice"] = _isLiveVoiceActive,
@@ -2862,6 +3092,10 @@ public partial class MainWindow : Window
                 {
                     _lastUsage = ev.Usage;
                     _sessionCumulativeTokens += ev.Usage.TotalTokens;
+                    if (_activeModel is not null)
+                    {
+                        _quotaTracker.RecordUsage(_activeModel.Provider, _activeModel.ModelId, ev.Usage);
+                    }
                     UpdateUsageUi();
                 }
                 break;
@@ -3152,11 +3386,23 @@ public partial class MainWindow : Window
 
     public sealed record ModelMenuItem(
         string EntryId,
+        string ProviderShort,
         string DisplayName,
         string ThinkingBadge,
         string ThinkingLevel,
         Brush RowBackground,
         FontWeight DisplayWeight);
+
+    public sealed record OtherModelQuotaCard(
+        string ProviderBadge,
+        Brush ProviderBadgeBg,
+        Brush ProviderBadgeFg,
+        string DisplayName,
+        string TokensText,
+        string FiveHourLabel,
+        double FiveHourPercent,
+        string WeeklyLabel,
+        double WeeklyPercent);
 
     public sealed record ConfiguredModelViewItem(
         string EntryId,

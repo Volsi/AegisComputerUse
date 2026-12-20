@@ -867,11 +867,11 @@ public sealed class GeminiAgentLoopIntegrationTests : IDisposable
                         item => item.Content?.ToString()?.Contains("gemini-2.5-computer-use-preview-10-2025", StringComparison.Ordinal) == true);
                     Assert.Equal(Visibility.Visible, win.SettingsAddSuccessText.Visibility);
 
-                    // Adding selected fetched model clears ApiKeyBox cleanly and updates Context Limit
+                    // Adding selected fetched model clears ApiKeyBox cleanly and keeps all key-unlocked models available
                     win.AddModelConfirmBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                     Assert.Equal(0, win.SettingsApiKeyBox.SecurePassword.Length);
                     Assert.Equal("Gemini 2.5 Computer Use Live", win.UnifiedModelLabel.Text);
-                    Assert.Single(win.ModelRowsControl.Items);
+                    Assert.Equal(2, win.ModelRowsControl.Items.Count);
                 }
                 finally
                 {

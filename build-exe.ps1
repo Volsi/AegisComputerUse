@@ -41,5 +41,12 @@ dotnet publish $appProj `
 
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed." }
 
+$gatewaySrc = Join-Path $root "tools\Antigravity_Gateway.exe"
+if (Test-Path $gatewaySrc) {
+    $toolsDist = Join-Path $distDir "tools"
+    New-Item -ItemType Directory -Path $toolsDist -Force | Out-Null
+    Copy-Item $gatewaySrc (Join-Path $toolsDist "Antigravity_Gateway.exe") -Force
+}
+
 Write-Host "Done! Output:" -ForegroundColor Green
 Get-ChildItem $distDir | Select-Object Name, Length
