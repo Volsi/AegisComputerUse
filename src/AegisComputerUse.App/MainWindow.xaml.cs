@@ -1564,7 +1564,10 @@ public partial class MainWindow : Window
     {
         var source = e.OriginalSource as DependencyObject;
         if (!IsDescendantOf(source, UnifiedModelButton) &&
+            !IsDescendantOf(source, UnifiedSelectorPopup.Child) &&
+            !IsDescendantOf(source, ThinkingSubmenuPopup.Child) &&
             !IsDescendantOf(source, ContextRing) &&
+            !IsDescendantOf(source, UsagePopup.Child) &&
             !IsDescendantOf(source, AgentParamsButton) &&
             !IsDescendantOf(source, AgentParamsPanel))
         {
@@ -3266,8 +3269,9 @@ public partial class MainWindow : Window
 
     // ==================== Helpers & ViewModels ====================
 
-    private static bool IsDescendantOf(DependencyObject? child, DependencyObject target)
+    private static bool IsDescendantOf(DependencyObject? child, DependencyObject? target)
     {
+        if (target is null) return false;
         DependencyObject? cur = child;
         while (cur is not null)
         {
