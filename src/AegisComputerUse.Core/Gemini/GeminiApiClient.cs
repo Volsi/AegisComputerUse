@@ -570,6 +570,12 @@ public sealed partial class GeminiApiClient : IDisposable
     private static void AddApiKeyHeader(HttpRequestMessage request, ReadOnlySpan<byte> utf8Secret)
     {
         string headerKey = Encoding.UTF8.GetString(utf8Secret);
+        if (headerKey.StartsWith(GoogleOAuthService.OAuthSecretPrefix, StringComparison.Ordinal))
+        {
+            string bearerToken = headerKey[GoogleOAuthService.OAuthSecretPrefix.Length..];
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
+            return;
+        }
         request.Headers.TryAddWithoutValidation("x-goog-api-key", headerKey);
     }
 

@@ -68,4 +68,52 @@ public sealed class UsageQuotaTrackerTests
         Assert.Equal("4ч 20м", UsageQuotaTracker.FormatResetCountdown(new TimeSpan(4, 20, 0)));
         Assert.Equal("15м", UsageQuotaTracker.FormatResetCountdown(TimeSpan.FromMinutes(15)));
     }
+
+    [Fact]
+    public void GoogleOAuthService_BuildsPkceUrl_AndPersistsEncryptedDpapiSession()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "aegis_oauth_test_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string verifier = GoogleOAuthService.GeneratePkceVerifier();
+            string challenge = GoogleOAuthService.ComputePkceChallenge(verifier);
+            Assert.True(verifier.Length >= 40);
+            Assert.True(challenge.Length >= 40);
+            Assert.NotEqual(verifier, challenge);
+
+            string url = GoogleOAuthService.BuildAuthorizationUrl("test-client-id.apps.googleusercontent.com", "http://127.0.0.1:51234/callback/", challenge, "state123");
+            Assert.StartsWith("https://accounts.google.com/o/oauth2/v2/auth?", url, StringComparison.Ordinal);
+            Assert.Contains("code_challenge_method=S256", url, StringComparison.Ordinal);
+            Assert.Contains("state=state123", url, StringComparison.Ordinal);
+
+            var service = new GoogleOAuthService(tempDir);
+            var session = new GoogleOAuthSession(
+                "user@gmail.com",
+                "Test User",
+                "ya29.test_access_token",
+                "1//test_refresh",
+                DateTimeOffset.UtcNow.AddHours(1),
+                "test-client-id.apps.googleusercontent.com",
+                null);
+
+            service.SaveSession(session);
+            var loaded = service.LoadSession();
+            Assert.NotNull(loaded);
+            Assert.Equal("user@gmail.com", loaded!.Email);
+            Assert.Equal("ya29.test_access_token", loaded.AccessToken);
+            Assert.False(loaded.IsExpired);
+
+            using var bearer = loaded.CreateBearerSealedSecret();
+            string raw = bearer.UseSecret(chars => new string(chars));
+            Assert.StartsWith("oauth2:ya29.", raw, StringComparison.Ordinal);
+
+            service.ClearSession();
+            Assert.Null(service.LoadSession());
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }

@@ -84,6 +84,8 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<DetectedModelCardItem> _detectedModels = [];
     private readonly ObservableCollection<OtherModelQuotaCard> _quotaOtherModels = [];
     private readonly UsageQuotaTracker _quotaTracker = new();
+    private readonly GoogleOAuthService _googleOAuth = new();
+    private GoogleOAuthSession? _googleOAuthSession;
     private bool _isSidebarCollapsed;
     private readonly ObservableCollection<ModelMenuItem> _popupModelItems = [];
     private readonly ObservableCollection<ConfiguredModelViewItem> _settingsModelItems = [];
@@ -163,6 +165,7 @@ public partial class MainWindow : Window
         UpdateSidebarDirectoryUi();
         RefreshHardeningBadge();
         TryAutoLoadDpapiVault();
+        LoadSavedGoogleOAuthSession();
         PopulateProviderVersions(_selectedSettingsProvider);
         RefreshConfiguredModelsUi();
         RefreshUnifiedSelectorUi();
@@ -808,6 +811,208 @@ public partial class MainWindow : Window
             "#10B981", "#0D201A", "#164E3A", "🔑");
 
         return modelsToConnect.Count;
+    }
+
+    // ==================== Google Account Sign-In (OAuth 2.0 PKCE / gcloud) ====================
+
+    private void LoadSavedGoogleOAuthSession()
+    {
+        _googleOAuthSession = _googleOAuth.LoadSession();
+        UpdateGoogleAccountUi();
+    }
+
+    private void UpdateGoogleAccountUi()
+    {
+        if (GoogleAccountStatusText is null || GoogleSignOutBtn is null) return;
+
+        if (_googleOAuthSession is not null)
+        {
+            string modeTag = _googleOAuthSession.IsFromGcloud ? "gcloud" : "OAuth 2.0";
+            GoogleAccountStatusText.Text = $"✓ {_googleOAuthSession.Email} ({modeTag})";
+            GoogleAccountStatusText.Foreground = BrushFromHex("#34D399");
+            GoogleAccountStatusBadge.Background = BrushFromHex("#0A2A20");
+            GoogleAccountDescText.Text = $"Вы вошли как {_googleOAuthSession.DisplayName} ({_googleOAuthSession.Email}). Токен хранится зашифрованным в DPAPI и используется для доступа к моделям Gemini.";
+            GoogleSignOutBtn.Visibility = Visibility.Visible;
+            if (!string.IsNullOrWhiteSpace(_googleOAuthSession.ClientId) && GoogleOAuthClientIdBox is not null)
+                GoogleOAuthClientIdBox.Text = _googleOAuthSession.ClientId;
+        }
+        else
+        {
+            GoogleAccountStatusText.Text = "Не выполнен";
+            GoogleAccountStatusText.Foreground = BrushFromHex("#94A3B8");
+            GoogleAccountStatusBadge.Background = BrushFromHex("#1B2538");
+            GoogleAccountDescText.Text = "Войдите через браузер (OAuth 2.0 PKCE) или через Google Cloud CLI (gcloud), чтобы открыть доступ к моделям Gemini от имени вашего Google-аккаунта.";
+            GoogleSignOutBtn.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void OnToggleOAuthConfigClick(object sender, RoutedEventArgs e)
+    {
+        GoogleOAuthConfigPanel.Visibility = GoogleOAuthConfigPanel.Visibility == Visibility.Visible
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+    }
+
+    private void OnOpenGoogleCloudConsoleClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://console.cloud.google.com/apis/credentials")
+            {
+                UseShellExecute = true
+            });
+        }
+        catch { }
+    }
+
+    private void OnOpenAiStudioClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://aistudio.google.com/apikey")
+            {
+                UseShellExecute = true
+            });
+        }
+        catch { }
+    }
+
+    private async void OnGoogleOAuthSignInClick(object sender, RoutedEventArgs e)
+    {
+        SettingsAddErrorText.Visibility = Visibility.Collapsed;
+        SettingsAddSuccessText.Visibility = Visibility.Collapsed;
+
+        string clientId = GoogleOAuthClientIdBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(clientId))
+        {
+            GoogleOAuthConfigPanel.Visibility = Visibility.Visible;
+            GoogleOAuthClientIdBox.Focus();
+            SettingsAddErrorText.Text = "Введите Google OAuth Client ID (тип Desktop App из Google Cloud Console) и нажмите «Войти через Google» снова — либо используйте «☁ Войти через gcloud CLI».";
+            SettingsAddErrorText.Visibility = Visibility.Visible;
+            return;
+        }
+
+        string? clientSecret = GoogleOAuthClientSecretBox.SecurePassword.Length > 0
+            ? UseSecureStringCharsResult(GoogleOAuthClientSecretBox.SecurePassword, chars => new string(chars))
+            : null;
+
+        GoogleOAuthSignInBtn.IsEnabled = false;
+        GoogleOAuthSignInBtn.Content = "⏳ Ожидание входа в браузере...";
+        try
+        {
+            GoogleOAuthSession session = await _googleOAuth.SignInInteractiveAsync(clientId, clientSecret, CancellationToken.None);
+            _googleOAuthSession = session;
+            UpdateGoogleAccountUi();
+            await ConnectGoogleOAuthSessionModelsAsync(session);
+        }
+        catch (Exception ex)
+        {
+            SettingsAddErrorText.Text = LogRedactor.Redact(ex.Message);
+            SettingsAddErrorText.Visibility = Visibility.Visible;
+        }
+        finally
+        {
+            GoogleOAuthSignInBtn.Content = "🔵 Войти через Google (браузер)";
+            GoogleOAuthSignInBtn.IsEnabled = true;
+        }
+    }
+
+    private async void OnGoogleGcloudSignInClick(object sender, RoutedEventArgs e)
+    {
+        SettingsAddErrorText.Visibility = Visibility.Collapsed;
+        SettingsAddSuccessText.Visibility = Visibility.Collapsed;
+
+        GoogleGcloudSignInBtn.IsEnabled = false;
+        GoogleGcloudSignInBtn.Content = "⏳ Получение токена gcloud...";
+        try
+        {
+            GoogleOAuthSession session = await _googleOAuth.SignInWithGcloudAsync(CancellationToken.None);
+            _googleOAuthSession = session;
+            UpdateGoogleAccountUi();
+            await ConnectGoogleOAuthSessionModelsAsync(session);
+        }
+        catch (Exception ex)
+        {
+            SettingsAddErrorText.Text = LogRedactor.Redact(ex.Message);
+            SettingsAddErrorText.Visibility = Visibility.Visible;
+        }
+        finally
+        {
+            GoogleGcloudSignInBtn.Content = "☁ Войти через gcloud CLI";
+            GoogleGcloudSignInBtn.IsEnabled = true;
+        }
+    }
+
+    private void OnGoogleSignOutClick(object sender, RoutedEventArgs e)
+    {
+        _googleOAuth.ClearSession();
+        _googleOAuthSession = null;
+        UpdateGoogleAccountUi();
+        SettingsAddSuccessText.Text = "✓ Вы вышли из Google-аккаунта. Сессия OAuth удалена из локального хранилища.";
+        SettingsAddSuccessText.Visibility = Visibility.Visible;
+    }
+
+    private async Task ConnectGoogleOAuthSessionModelsAsync(GoogleOAuthSession session)
+    {
+        using SealedSecret probeBearer = session.CreateBearerSealedSecret();
+        IReadOnlyList<ProviderModelCatalogItem> discovered;
+        try
+        {
+            discovered = await _apiClient.ListModelsAsync(probeBearer, CancellationToken.None);
+        }
+        catch
+        {
+            // Fallback to known Gemini catalog if ListModels requires additional scope
+            discovered = AiProviderCatalog.GetModelsForProvider(AiProviderKind.GoogleGemini);
+        }
+
+        if (discovered.Count == 0)
+            discovered = AiProviderCatalog.GetModelsForProvider(AiProviderKind.GoogleGemini);
+
+        var modelsToConnect = discovered.Take(16).ToList();
+        ConfiguredModelEntry? preferred = null;
+
+        foreach (var item in modelsToConnect)
+        {
+            for (int i = _configuredModels.Count - 1; i >= 0; i--)
+            {
+                var existing = _configuredModels[i];
+                if (existing.Provider == AiProviderKind.GoogleGemini &&
+                    string.Equals(existing.ModelId, item.ModelId, StringComparison.OrdinalIgnoreCase))
+                {
+                    existing.Dispose();
+                    _configuredModels.RemoveAt(i);
+                }
+            }
+
+            var entry = new ConfiguredModelEntry(
+                Guid.NewGuid().ToString("N"),
+                AiProviderKind.GoogleGemini,
+                item.ModelId,
+                item.DisplayName,
+                "MEDIUM",
+                savedInVault: false,
+                session.CreateBearerSealedSecret());
+
+            _configuredModels.Add(entry);
+            if (preferred is null || item.ModelId.Contains("flash-lite", StringComparison.OrdinalIgnoreCase))
+            {
+                preferred = entry;
+            }
+        }
+
+        _activeModel = preferred ?? _configuredModels.FirstOrDefault();
+        RefreshConfiguredModelsUi();
+        RefreshUnifiedSelectorUi();
+        UpdateUsageUi();
+
+        SettingsAddSuccessText.Text = $"✓ Вход через Google ({session.Email}) выполнен! Подключено {modelsToConnect.Count} моделей Gemini.";
+        SettingsAddSuccessText.Visibility = Visibility.Visible;
+
+        AddStatusCard(
+            "GOOGLE АККАУНТ ПОДКЛЮЧЁН",
+            $"Выполнен вход как {session.Email}. Открыт доступ к {modelsToConnect.Count} моделям Gemini (Bearer OAuth 2.0).",
+            "#10B981", "#0D201A", "#164E3A", "🔵");
     }
 
     private void OnSettingsVersionChanged(object sender, SelectionChangedEventArgs e)
