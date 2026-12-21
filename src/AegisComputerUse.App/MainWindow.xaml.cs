@@ -803,8 +803,12 @@ public partial class MainWindow : Window
         bool persist = SettingsPersistVaultCheck.IsChecked == true;
         if (persist && _multiVault.VaultExists && _multiVault.RequiresPassphrase() && SettingsMasterPassBox.SecurePassword.Length == 0)
         {
-            // Keep RAM-only if vault is locked by passphrase and user hasn't entered it yet
-            persist = false;
+            // If an old forgotten passphrase-locked vault exists and no entries from it are loaded,
+            // replace it with a clean DPAPI (CurrentUser) + AES-256-GCM vault so the user's new key persists automatically.
+            if (!_configuredModels.Any(m => m.SavedInVault))
+            {
+                try { _multiVault.DeleteVault(); } catch { }
+            }
         }
 
         // Take up to 40 distinct models so dropdown stays clean & complete
@@ -1311,6 +1315,50 @@ public partial class MainWindow : Window
         });
     }
 
+    private void OnDeleteAllKeysClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            DisposeAllConfiguredModels();
+            _multiVault.DeleteVault();
+            SettingsApiKeyBox.Clear();
+            SettingsMasterPassBox.Clear();
+            UnlockVaultPassBox.Clear();
+            _detectedModels.Clear();
+
+            RefreshConfiguredModelsUi();
+            RefreshUnifiedSelectorUi();
+            UpdateUsageUi();
+            SaveAppSettings();
+
+            SettingsAddSuccessText.Text = "✓ Ключ и все модели полностью удалены из памяти и локального Vault.";
+            SettingsAddSuccessText.Visibility = Visibility.Visible;
+            SettingsAddErrorText.Visibility = Visibility.Collapsed;
+        }
+        catch (Exception ex)
+        {
+            SettingsAddErrorText.Text = LogRedactor.Redact(ex.Message);
+            SettingsAddErrorText.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void OnResetLockedVaultClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            _multiVault.DeleteVault();
+            UnlockVaultPassBox.Clear();
+            RefreshConfiguredModelsUi();
+            SettingsAddSuccessText.Text = "✓ Старый Vault сброшен. Теперь вставленный API-ключ автоматически сохранится в локальный DPAPI + AES-256-GCM Vault и будет подтягиваться при каждом запуске.";
+            SettingsAddSuccessText.Visibility = Visibility.Visible;
+        }
+        catch (Exception ex)
+        {
+            SettingsAddErrorText.Text = LogRedactor.Redact(ex.Message);
+            SettingsAddErrorText.Visibility = Visibility.Visible;
+        }
+    }
+
     private void OnUnlockMultiVaultClick(object sender, RoutedEventArgs e)
     {
         SettingsAddErrorText.Visibility = Visibility.Collapsed;
@@ -1528,6 +1576,12 @@ public partial class MainWindow : Window
         UnlockVaultBanner.Visibility = vaultNeedsUnlock ? Visibility.Visible : Visibility.Collapsed;
         NoConfiguredModelsHint.Visibility = _configuredModels.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         ConfiguredCountText.Text = $"{_configuredModels.Count} шт.";
+        if (DeleteAllKeysBtn is not null)
+        {
+            DeleteAllKeysBtn.Visibility = _configuredModels.Count > 0 || _multiVault.VaultExists
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
 
         _settingsModelItems.Clear();
         foreach (var entry in _configuredModels)

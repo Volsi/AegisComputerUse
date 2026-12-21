@@ -1054,9 +1054,11 @@
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
                                             <PasswordBox x:Name="UnlockVaultPassBox" Margin="0,0,8,0"/>
-                                            <Button Grid.Column="1" Content="Разблокировать" Style="{StaticResource PrimaryButton}" Padding="12,6" Click="OnUnlockMultiVaultClick"/>
+                                            <Button Grid.Column="1" Content="Разблокировать" Style="{StaticResource PrimaryButton}" Padding="12,6" Margin="0,0,6,0" Click="OnUnlockMultiVaultClick"/>
+                                            <Button Grid.Column="2" Content="🗑 Сбросить" Style="{StaticResource DarkButton}" Padding="10,6" ToolTip="Удалить старый зашифрованный Vault без пароля, чтобы сохранять новые ключи автоматически" Click="OnResetLockedVaultClick"/>
                                         </Grid>
                                     </StackPanel>
                                 </Border>
@@ -1361,8 +1363,18 @@
 
                                 <!-- List of Added Neural Networks -->
                                 <Grid Margin="0,0,0,8">
-                                    <TextBlock Text="Добавленные нейросети" FontSize="14" FontWeight="SemiBold"/>
-                                    <TextBlock x:Name="ConfiguredCountText" Text="0 шт." FontSize="12" Foreground="#8B94A6" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    <TextBlock Text="Добавленные нейросети" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                        <TextBlock x:Name="ConfiguredCountText" Text="0 шт." FontSize="12" Foreground="#8B94A6" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        <Button x:Name="DeleteAllKeysBtn"
+                                                Content="🗑 Удалить ключ"
+                                                Style="{StaticResource DangerButton}"
+                                                Padding="10,4"
+                                                FontSize="11.5"
+                                                Visibility="Collapsed"
+                                                ToolTip="Полностью удалить сохранённый API-ключ и все подключённые модели из RAM и локального Vault"
+                                                Click="OnDeleteAllKeysClick"/>
+                                    </StackPanel>
                                 </Grid>
 
                                 <Border x:Name="NoConfiguredModelsHint"
