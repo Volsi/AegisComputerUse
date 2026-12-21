@@ -43,19 +43,30 @@ public partial class AgentCursorOverlayWindow : Window
 
     public void MoveToScreenPoint(int screenX, int screenY, string actionLabel, bool isClick)
     {
-        if (!IsVisible)
-        {
-            Show();
-        }
-
         double dipX = screenX / Math.Max(0.5, _dpiScaleX) - 2;
         double dipY = screenY / Math.Max(0.5, _dpiScaleY) - 2;
+        if (!double.IsFinite(dipX) || !double.IsFinite(dipY))
+            return;
 
         ActionLabelText.Text = string.IsNullOrWhiteSpace(actionLabel) ? "Действие" : actionLabel;
 
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        BeginAnimation(LeftProperty, new DoubleAnimation(dipX, TimeSpan.FromMilliseconds(140)) { EasingFunction = ease });
-        BeginAnimation(TopProperty, new DoubleAnimation(dipY, TimeSpan.FromMilliseconds(140)) { EasingFunction = ease });
+        bool wasHiddenOrUnset = !IsVisible || double.IsNaN(Left) || double.IsNaN(Top);
+        if (wasHiddenOrUnset)
+        {
+            BeginAnimation(LeftProperty, null);
+            BeginAnimation(TopProperty, null);
+            Left = dipX;
+            Top = dipY;
+            if (!IsVisible) Show();
+        }
+        else
+        {
+            double fromX = Left;
+            double fromY = Top;
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            BeginAnimation(LeftProperty, new DoubleAnimation(fromX, dipX, TimeSpan.FromMilliseconds(140)) { EasingFunction = ease });
+            BeginAnimation(TopProperty, new DoubleAnimation(fromY, dipY, TimeSpan.FromMilliseconds(140)) { EasingFunction = ease });
+        }
 
         if (isClick)
         {
