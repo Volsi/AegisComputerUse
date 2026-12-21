@@ -2675,24 +2675,41 @@ public partial class MainWindow : Window
     {
         if (_activeModel is { Provider: AiProviderKind.GoogleGemini, Secret.IsDisposed: false } gemModel)
         {
-            return await _apiClient.TranscribeAudioAsync(gemModel.Secret, gemModel.ModelId, wav, CancellationToken.None);
+            string sttModelId = gemModel.ModelId.Contains("computer-use", StringComparison.OrdinalIgnoreCase)
+                ? "gemini-flash-lite-latest"
+                : gemModel.ModelId;
+            return await _apiClient.TranscribeAudioAsync(gemModel.Secret, sttModelId, wav, CancellationToken.None);
         }
         if (_activeModel is { Provider: AiProviderKind.OpenAI, Secret.IsDisposed: false })
         {
             return await _multiProvider.TranscribeAudioOpenAiAsync(_activeModel.Secret, wav, CancellationToken.None);
         }
 
-        // Anthropic Messages API has no audio-WAV transcription endpoint; check if user also configured Gemini/OpenAI
-        var sttModel = _configuredModels.FirstOrDefault(m =>
-            !m.Secret.IsDisposed && m.Provider is AiProviderKind.GoogleGemini or AiProviderKind.OpenAI);
+        // OpenRouter / DeepSeek / Anthropic do not expose a direct WAV transcription endpoint;
+        // prefer a free-tier-friendly Gemini Flash-Lite/Flash model (never computer-use-preview!) or OpenAI Whisper.
+        var sttModel = _configuredModels
+            .Where(m => !m.Secret.IsDisposed && m.Provider is AiProviderKind.GoogleGemini or AiProviderKind.OpenAI)
+            .OrderByDescending(m => m.Provider == AiProviderKind.GoogleGemini &&
+                                    m.ModelId.Contains("flash-lite", StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(m => m.Provider == AiProviderKind.GoogleGemini &&
+                                   m.ModelId.Contains("flash", StringComparison.OrdinalIgnoreCase) &&
+                                   !m.ModelId.Contains("computer-use", StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(m => !m.ModelId.Contains("computer-use", StringComparison.OrdinalIgnoreCase))
+            .FirstOrDefault();
+
         if (sttModel is not null)
         {
-            return sttModel.Provider == AiProviderKind.GoogleGemini
-                ? await _apiClient.TranscribeAudioAsync(sttModel.Secret, sttModel.ModelId, wav, CancellationToken.None)
-                : await _multiProvider.TranscribeAudioOpenAiAsync(sttModel.Secret, wav, CancellationToken.None);
+            if (sttModel.Provider == AiProviderKind.GoogleGemini)
+            {
+                string sttModelId = sttModel.ModelId.Contains("computer-use", StringComparison.OrdinalIgnoreCase)
+                    ? "gemini-flash-lite-latest"
+                    : sttModel.ModelId;
+                return await _apiClient.TranscribeAudioAsync(sttModel.Secret, sttModelId, wav, CancellationToken.None);
+            }
+            return await _multiProvider.TranscribeAudioOpenAiAsync(sttModel.Secret, wav, CancellationToken.None);
         }
 
-        AddStatusCard("ГОЛОС", "Anthropic API не поддерживает прямое распознавание WAV. Добавьте в ⚙ также модель Google Gemini или OpenAI для голосового ввода.", "#F59E0B", "#21190C", "#78350F", "🎙");
+        AddStatusCard("ГОЛОС", "Текущий провайдер не поддерживает прямое распознавание WAV. Добавьте в ⚙ также ключ Google Gemini или OpenAI для голосового ввода.", "#F59E0B", "#21190C", "#78350F", "🎙");
         return null;
     }
 
