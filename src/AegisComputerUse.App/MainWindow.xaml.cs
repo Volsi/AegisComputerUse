@@ -179,7 +179,11 @@ public partial class MainWindow : Window
         LoadAppSettings();
 
         SourceInitialized += OnSourceInitialized;
-        Loaded += (_, _) => RefreshWindowsList();
+        Loaded += async (_, _) =>
+        {
+            RefreshWindowsList();
+            await RestoreGoogleOAuthSessionModelsOnStartupAsync();
+        };
         Deactivated += (_, _) => CloseAllPopups();
         Closed += OnWindowClosed;
     }
@@ -824,6 +828,34 @@ public partial class MainWindow : Window
     {
         _googleOAuthSession = _googleOAuth.LoadSession();
         UpdateGoogleAccountUi();
+
+        // Immediately hydrate Gemini models from saved Google session so the user never sees "Модель не добавлена" after restart!
+        if (_googleOAuthSession is not null && !_configuredModels.Any(m => m.Provider == AiProviderKind.GoogleGemini))
+        {
+            var initialCatalog = AiProviderCatalog.GetModelsForProvider(AiProviderKind.GoogleGemini);
+            ApplyGoogleOAuthModels(_googleOAuthSession, initialCatalog, showStatusCard: false);
+        }
+    }
+
+    private async Task RestoreGoogleOAuthSessionModelsOnStartupAsync()
+    {
+        if (_googleOAuthSession is null) return;
+        try
+        {
+            GoogleOAuthSession session = _googleOAuthSession;
+            if (session.IsExpired)
+            {
+                session = await _googleOAuth.RefreshSessionAsync(session, CancellationToken.None);
+                _googleOAuthSession = session;
+                UpdateGoogleAccountUi();
+            }
+
+            await ConnectGoogleOAuthSessionModelsAsync(session, showStatusCard: false);
+        }
+        catch
+        {
+            // Keep already-hydrated models visible; user can re-sign-in in Settings if token expired
+        }
     }
 
     private void UpdateGoogleAccountUi()
@@ -992,7 +1024,7 @@ public partial class MainWindow : Window
         SettingsAddSuccessText.Visibility = Visibility.Visible;
     }
 
-    private async Task ConnectGoogleOAuthSessionModelsAsync(GoogleOAuthSession session)
+    private async Task ConnectGoogleOAuthSessionModelsAsync(GoogleOAuthSession session, bool showStatusCard = true)
     {
         using SealedSecret probeBearer = session.CreateBearerSealedSecret();
         IReadOnlyList<ProviderModelCatalogItem> discovered;
@@ -1009,7 +1041,18 @@ public partial class MainWindow : Window
         if (discovered.Count == 0)
             discovered = AiProviderCatalog.GetModelsForProvider(AiProviderKind.GoogleGemini);
 
+        ApplyGoogleOAuthModels(session, discovered, showStatusCard);
+    }
+
+    private void ApplyGoogleOAuthModels(
+        GoogleOAuthSession session,
+        IReadOnlyList<ProviderModelCatalogItem> discovered,
+        bool showStatusCard)
+    {
         var modelsToConnect = discovered.Take(40).ToList();
+        string? previousActiveModelId = _activeModel?.Provider == AiProviderKind.GoogleGemini
+            ? _activeModel.ModelId
+            : null;
         ConfiguredModelEntry? preferred = null;
 
         foreach (var item in modelsToConnect)
@@ -1035,24 +1078,36 @@ public partial class MainWindow : Window
                 session.CreateBearerSealedSecret());
 
             _configuredModels.Add(entry);
-            if (preferred is null || item.ModelId.Contains("flash-lite", StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrEmpty(previousActiveModelId) &&
+                string.Equals(item.ModelId, previousActiveModelId, StringComparison.OrdinalIgnoreCase))
+            {
+                preferred = entry;
+            }
+            else if (preferred is null || item.ModelId.Contains("flash-lite", StringComparison.OrdinalIgnoreCase))
             {
                 preferred = entry;
             }
         }
 
-        _activeModel = preferred ?? _configuredModels.FirstOrDefault();
+        if (_activeModel is null || !_configuredModels.Contains(_activeModel))
+        {
+            _activeModel = preferred ?? _configuredModels.FirstOrDefault();
+        }
+
         RefreshConfiguredModelsUi();
         RefreshUnifiedSelectorUi();
         UpdateUsageUi();
 
-        SettingsAddSuccessText.Text = $"✓ Вход через Google ({session.Email}) выполнен! Подключено {modelsToConnect.Count} моделей Gemini.";
-        SettingsAddSuccessText.Visibility = Visibility.Visible;
+        if (showStatusCard)
+        {
+            SettingsAddSuccessText.Text = $"✓ Вход через Google ({session.Email}) выполнен! Подключено {modelsToConnect.Count} моделей Gemini.";
+            SettingsAddSuccessText.Visibility = Visibility.Visible;
 
-        AddStatusCard(
-            "GOOGLE АККАУНТ ПОДКЛЮЧЁН",
-            $"Выполнен вход как {session.Email}. Открыт доступ к {modelsToConnect.Count} моделям Gemini (Bearer OAuth 2.0).",
-            "#10B981", "#0D201A", "#164E3A", "🔵");
+            AddStatusCard(
+                "GOOGLE АККАУНТ ПОДКЛЮЧЁН",
+                $"Выполнен вход как {session.Email}. Открыт доступ к {modelsToConnect.Count} моделям Gemini (Bearer OAuth 2.0).",
+                "#10B981", "#0D201A", "#164E3A", "🔵");
+        }
     }
 
     private void OnSettingsVersionChanged(object sender, SelectionChangedEventArgs e)
