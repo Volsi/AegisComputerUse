@@ -7,7 +7,8 @@ public enum AiProviderKind
 {
     GoogleGemini,
     OpenAI,
-    Anthropic
+    Anthropic,
+    DeepSeek
 }
 
 public sealed record ProviderModelCatalogItem(
@@ -37,6 +38,7 @@ public static class AiProviderCatalog
         AiProviderKind.GoogleGemini => "Google (Gemini)",
         AiProviderKind.OpenAI => "OpenAI",
         AiProviderKind.Anthropic => "Anthropic (Claude)",
+        AiProviderKind.DeepSeek => "DeepSeek",
         _ => provider.ToString()
     };
 
@@ -70,6 +72,11 @@ public static class AiProviderCatalog
             new(AiProviderKind.Anthropic, "claude-haiku-4-5", "Claude Haiku 4.5", 200_000, "Быстрый отклик и экономия токенов"),
             new(AiProviderKind.Anthropic, "claude-3-7-sonnet-20250219", "Claude 3.7 Sonnet", 200_000, "Гибридные рассуждения + Computer Use")
         ],
+        AiProviderKind.DeepSeek =>
+        [
+            new(AiProviderKind.DeepSeek, "deepseek-chat", "DeepSeek V3 (Chat)", 131_072, "Быстрая универсальная модель DeepSeek + инструменты"),
+            new(AiProviderKind.DeepSeek, "deepseek-reasoner", "DeepSeek R1 (Reasoner)", 131_072, "Глубокое пошаговое рассуждение (Chain-of-Thought)")
+        ],
         _ => []
     };
 
@@ -83,7 +90,12 @@ public static class AiProviderCatalog
             if (string.Equals(item.ModelId, modelId, StringComparison.OrdinalIgnoreCase))
                 return item.ContextLimit;
         }
-        return provider == AiProviderKind.Anthropic ? 200_000 : 1_048_576;
+        return provider switch
+        {
+            AiProviderKind.Anthropic => 200_000,
+            AiProviderKind.DeepSeek => 131_072,
+            _ => 1_048_576
+        };
     }
 }
 

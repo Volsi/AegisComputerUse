@@ -108,6 +108,9 @@ public partial class MainWindow : Window
     private GeminiUsageMetadata? _lastUsage;
     private long _sessionCumulativeTokens;
     private FailedPromptRetryData? _lastFailedPrompt;
+    private FailedPromptRetryData? _lastSubmittedPrompt;
+    private const int RetryPromptHotkeyId = 0xAE03;
+    private const uint VkR = 0x52;
 
     internal TimeSpan AgentRetryBaseDelayForTests { get; set; } = TimeSpan.FromMilliseconds(1200);
     internal IReadOnlyList<JsonNode> HistoryForTests => _history;
@@ -171,6 +174,7 @@ public partial class MainWindow : Window
         RefreshConfiguredModelsUi();
         RefreshUnifiedSelectorUi();
         UpdateUsageUi();
+        SaveAppSettings();
 
         _voiceCapture.UtteranceCompleted += OnLiveVoiceUtteranceCompleted;
         _voiceCapture.SpeechActivityChanged += OnLiveVoiceSpeechActivityChanged;
@@ -207,6 +211,11 @@ public partial class MainWindow : Window
                 LiveVoiceHotkeyId,
                 Win32Interop.MOD_CONTROL | Win32Interop.MOD_ALT | Win32Interop.MOD_NOREPEAT,
                 Win32Interop.VK_V);
+            Win32Interop.RegisterHotKey(
+                _mainHwnd,
+                RetryPromptHotkeyId,
+                Win32Interop.MOD_CONTROL | Win32Interop.MOD_SHIFT | Win32Interop.MOD_NOREPEAT,
+                VkR);
         }
     }
 
@@ -245,6 +254,11 @@ public partial class MainWindow : Window
                 ToggleLiveVoiceMode();
                 handled = true;
             }
+            else if (hotkeyId == RetryPromptHotkeyId)
+            {
+                _ = RetryLastPromptAsync();
+                handled = true;
+            }
         }
         return IntPtr.Zero;
     }
@@ -261,6 +275,7 @@ public partial class MainWindow : Window
         {
             Win32Interop.UnregisterHotKey(_mainHwnd, KillSwitchHotkeyId);
             Win32Interop.UnregisterHotKey(_mainHwnd, LiveVoiceHotkeyId);
+            Win32Interop.UnregisterHotKey(_mainHwnd, RetryPromptHotkeyId);
         }
         _hwndSource?.RemoveHook(WndProcHook);
         DisposeAllConfiguredModels();
@@ -433,6 +448,8 @@ public partial class MainWindow : Window
             ProviderOpenAiBtn.Style = (Style)FindResource(provider == AiProviderKind.OpenAI ? "PrimaryButton" : "DarkButton");
         if (ProviderAnthropicBtn is not null)
             ProviderAnthropicBtn.Style = (Style)FindResource(provider == AiProviderKind.Anthropic ? "PrimaryButton" : "DarkButton");
+        if (ProviderDeepSeekBtn is not null)
+            ProviderDeepSeekBtn.Style = (Style)FindResource(provider == AiProviderKind.DeepSeek ? "PrimaryButton" : "DarkButton");
         if (clearDetected)
         {
             _detectedModels.Clear();
@@ -455,7 +472,9 @@ public partial class MainWindow : Window
             if (span.StartsWith("sk-ant-", StringComparison.OrdinalIgnoreCase))
                 return AiProviderKind.Anthropic;
             if (span.StartsWith("sk-", StringComparison.OrdinalIgnoreCase))
-                return AiProviderKind.OpenAI;
+                return _selectedSettingsProvider == AiProviderKind.DeepSeek
+                    ? AiProviderKind.DeepSeek
+                    : AiProviderKind.OpenAI;
             return null;
         });
 
@@ -821,6 +840,7 @@ public partial class MainWindow : Window
         RefreshConfiguredModelsUi();
         RefreshUnifiedSelectorUi();
         UpdateUsageUi();
+        SaveAppSettings();
 
         AddStatusCard(
             "КЛЮЧ ПОДКЛЮЧЁН",
@@ -1108,6 +1128,7 @@ public partial class MainWindow : Window
         RefreshConfiguredModelsUi();
         RefreshUnifiedSelectorUi();
         UpdateUsageUi();
+        SaveAppSettings();
 
         if (showStatusCard)
         {
@@ -1462,6 +1483,7 @@ public partial class MainWindow : Window
         RefreshConfiguredModelsUi();
         RefreshUnifiedSelectorUi();
         UpdateUsageUi();
+        SaveAppSettings();
         AddStatusCard("ЭКСТРЕННАЯ ОЧИСТКА", "Все API-ключи стёрты из RAM, файл Vault перезаписан и удалён.", "#F59E0B", "#21190C", "#78350F", "🧹");
     }
 
@@ -1579,6 +1601,7 @@ public partial class MainWindow : Window
                 AiProviderKind.GoogleGemini => "Gemini",
                 AiProviderKind.OpenAI => "OpenAI",
                 AiProviderKind.Anthropic => "Claude",
+                AiProviderKind.DeepSeek => "DeepSeek",
                 _ => entry.Provider.ToString()
             };
             _popupModelItems.Add(new ModelMenuItem(
@@ -1761,6 +1784,7 @@ public partial class MainWindow : Window
                 RefreshConfiguredModelsUi();
                 RefreshUnifiedSelectorUi();
                 UpdateUsageUi();
+                SaveAppSettings();
             }
             CloseAllPopups();
         }
@@ -1979,6 +2003,7 @@ public partial class MainWindow : Window
                 AiProviderKind.GoogleGemini => ("Gemini", "#10283E", "#7DD3FC"),
                 AiProviderKind.OpenAI => ("OpenAI", "#112E26", "#34D399"),
                 AiProviderKind.Anthropic => ("Claude", "#2F1F12", "#FBBF24"),
+                AiProviderKind.DeepSeek => ("DeepSeek", "#1E1B4B", "#818CF8"),
                 _ => (snap.Provider.ToString(), "#1F2937", "#CBD5E1")
             };
 
@@ -2018,6 +2043,16 @@ public partial class MainWindow : Window
                 return;
             }
             CloseAllPopups();
+            return;
+        }
+
+        if (e.Key == Key.R && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+        {
+            if (SettingsOverlay.Visibility == Visibility.Visible || Keyboard.FocusedElement is PasswordBox)
+                return;
+
+            e.Handled = true;
+            _ = RetryLastPromptAsync();
             return;
         }
 
@@ -2944,6 +2979,27 @@ public partial class MainWindow : Window
                 ExcludeCaptureCheck.IsChecked = exc;
                 ApplyCaptureExclusion();
             }
+
+            if (node["activeModelId"] is JsonNode amNode && !string.IsNullOrWhiteSpace(amNode.GetValue<string?>()))
+            {
+                string savedModelId = amNode.GetValue<string>()!;
+                AiProviderKind? savedProv = node["activeProvider"] is JsonNode apNode &&
+                                            Enum.TryParse<AiProviderKind>(apNode.GetValue<string?>(), out var parsedProv)
+                    ? parsedProv
+                    : null;
+
+                var match = _configuredModels.FirstOrDefault(m =>
+                    string.Equals(m.ModelId, savedModelId, StringComparison.OrdinalIgnoreCase) &&
+                    (!savedProv.HasValue || m.Provider == savedProv.Value));
+
+                if (match is not null)
+                {
+                    _activeModel = match;
+                    RefreshConfiguredModelsUi();
+                    RefreshUnifiedSelectorUi();
+                    UpdateUsageUi();
+                }
+            }
         }
         catch
         {
@@ -2972,7 +3028,9 @@ public partial class MainWindow : Window
                 ["liveVoice"] = _isLiveVoiceActive,
                 ["realTimeScreen"] = RealTimeScreenWatchCheck?.IsChecked ?? true,
                 ["excludeCapture"] = ExcludeCaptureCheck?.IsChecked ?? false,
-                ["stepsPerPrompt"] = steps
+                ["stepsPerPrompt"] = steps,
+                ["activeProvider"] = _activeModel?.Provider.ToString() ?? string.Empty,
+                ["activeModelId"] = _activeModel?.ModelId ?? string.Empty
             };
 
             File.WriteAllText(path, node.ToJsonString());
@@ -2981,6 +3039,14 @@ public partial class MainWindow : Window
         {
             // Ignore settings save errors gracefully
         }
+    }
+
+    private async Task RetryLastPromptAsync()
+    {
+        if (_runCts is not null) return;
+        var toRetry = _lastFailedPrompt ?? _lastSubmittedPrompt;
+        if (toRetry is null) return;
+        await ExecutePromptAsync(toRetry);
     }
 
     private async void OnRunClick(object sender, RoutedEventArgs e) => await ExecutePromptAsync();
@@ -3019,6 +3085,8 @@ public partial class MainWindow : Window
 
         if (string.IsNullOrWhiteSpace(prompt) && attachmentsSnapshot.Count == 0)
             return;
+
+        _lastSubmittedPrompt = new FailedPromptRetryData(prompt, attachmentsSnapshot, userThumbs);
 
         if (_activeSession is not null && (_activeSession.Title.StartsWith("Чат ") || _activeSession.Title.StartsWith("Диалог ") || _activeSession.Title == "Новый диалог"))
         {
@@ -3231,6 +3299,7 @@ public partial class MainWindow : Window
         RefreshConfiguredModelsUi();
         RefreshUnifiedSelectorUi();
         UpdateUsageUi();
+        SaveAppSettings();
         return added;
     }
 
@@ -3446,7 +3515,8 @@ public partial class MainWindow : Window
                 break;
 
             case AgentEventKind.ActionExecuted:
-                AddStatusCard("COMPUTER USE", ev.Message, "#34D399", "#0E2019", "#164E3A", "🖱");
+                // Keep chat clean without technical "Clicked at (x, y)" coordinate logs; show only subtle live status
+                AgentRunningLabel.Text = "Выполняю действие на экране...";
                 break;
 
             case AgentEventKind.FileCreated:

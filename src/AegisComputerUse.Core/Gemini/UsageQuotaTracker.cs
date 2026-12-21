@@ -228,6 +228,10 @@ public sealed class UsageQuotaTracker
                 new ModelQuotaLimits(FiveHourRequestLimit: 80, FiveHourTokenLimit: 800_000, WeeklyRequestLimit: 500, WeeklyTokenLimit: 5_000_000),
             AiProviderKind.OpenAI =>
                 new ModelQuotaLimits(FiveHourRequestLimit: 160, FiveHourTokenLimit: 1_500_000, WeeklyRequestLimit: 1_000, WeeklyTokenLimit: 10_000_000),
+            AiProviderKind.DeepSeek when id.Contains("reasoner") =>
+                new ModelQuotaLimits(FiveHourRequestLimit: 120, FiveHourTokenLimit: 1_000_000, WeeklyRequestLimit: 800, WeeklyTokenLimit: 7_000_000),
+            AiProviderKind.DeepSeek =>
+                new ModelQuotaLimits(FiveHourRequestLimit: 250, FiveHourTokenLimit: 2_000_000, WeeklyRequestLimit: 1_500, WeeklyTokenLimit: 14_000_000),
             _ =>
                 new ModelQuotaLimits(FiveHourRequestLimit: 100, FiveHourTokenLimit: 1_000_000, WeeklyRequestLimit: 700, WeeklyTokenLimit: 7_000_000)
         };

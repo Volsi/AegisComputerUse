@@ -16,6 +16,7 @@ public sealed class MultiProviderTransport : IDisposable
 {
     public const string OpenAiHost = "api.openai.com";
     public const string AnthropicHost = "api.anthropic.com";
+    public const string DeepSeekHost = "api.deepseek.com";
     private const int MaxResponseBytes = 16 * 1024 * 1024;
 
     private static readonly JsonDocumentOptions SafeJsonDocOptions = new()
@@ -66,6 +67,7 @@ public sealed class MultiProviderTransport : IDisposable
         AiProviderKind.GoogleGemini => GeminiApiClient.AllowedHost,
         AiProviderKind.OpenAI => OpenAiHost,
         AiProviderKind.Anthropic => AnthropicHost,
+        AiProviderKind.DeepSeek => DeepSeekHost,
         _ => throw new ArgumentOutOfRangeException(nameof(provider))
     };
 
@@ -84,12 +86,14 @@ public sealed class MultiProviderTransport : IDisposable
         {
             return (string.Equals(targetHost, OpenAiHost, StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(targetHost, AnthropicHost, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(targetHost, DeepSeekHost, StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(targetHost, GeminiApiClient.AllowedHost, StringComparison.OrdinalIgnoreCase))
                    && cert2.MatchesHostname(targetHost, allowWildcards: true, allowCommonName: false);
         }
 
         return cert2.MatchesHostname(OpenAiHost, allowWildcards: true, allowCommonName: false) ||
                cert2.MatchesHostname(AnthropicHost, allowWildcards: true, allowCommonName: false) ||
+               cert2.MatchesHostname(DeepSeekHost, allowWildcards: true, allowCommonName: false) ||
                cert2.MatchesHostname(GeminiApiClient.AllowedHost, allowWildcards: true, allowCommonName: false);
     }
 
@@ -104,6 +108,7 @@ public sealed class MultiProviderTransport : IDisposable
         {
             AiProviderKind.OpenAI => SendOpenAiTurnAsync(apiKey, unifiedHistory, options, systemInstruction, ct),
             AiProviderKind.Anthropic => SendAnthropicTurnAsync(apiKey, unifiedHistory, options, systemInstruction, ct),
+            AiProviderKind.DeepSeek => SendDeepSeekTurnAsync(apiKey, unifiedHistory, options, systemInstruction, ct),
             _ => throw new InvalidOperationException($"Unsupported provider for MultiProviderTransport: {options.Provider}")
         };
     }
@@ -149,6 +154,23 @@ public sealed class MultiProviderTransport : IDisposable
             return Math.Max(1, sw.ElapsedMilliseconds);
         }
 
+        if (provider == AiProviderKind.DeepSeek)
+        {
+            var endpoint = new Uri($"https://{DeepSeekHost}/v1/chat/completions", UriKind.Absolute);
+            ValidateProviderEndpoint(endpoint, AiProviderKind.DeepSeek);
+            var payload = new JsonObject
+            {
+                ["model"] = safeModel,
+                ["max_tokens"] = 16,
+                ["messages"] = new JsonArray
+                {
+                    new JsonObject { ["role"] = "user", ["content"] = "ping" }
+                }
+            };
+            await PostDeepSeekJsonAsync(apiKey, endpoint, payload, ct).ConfigureAwait(false);
+            return Math.Max(1, sw.ElapsedMilliseconds);
+        }
+
         throw new InvalidOperationException($"Unsupported provider for ProbeModelAsync: {provider}");
     }
 
@@ -162,6 +184,7 @@ public sealed class MultiProviderTransport : IDisposable
         {
             AiProviderKind.OpenAI => await ListOpenAiModelsAsync(apiKey, ct).ConfigureAwait(false),
             AiProviderKind.Anthropic => await ListAnthropicModelsAsync(apiKey, ct).ConfigureAwait(false),
+            AiProviderKind.DeepSeek => await ListDeepSeekModelsAsync(apiKey, ct).ConfigureAwait(false),
             _ => throw new InvalidOperationException($"Unsupported provider for MultiProviderTransport.ListModelsAsync: {provider}")
         };
     }
@@ -1100,6 +1123,313 @@ public sealed class MultiProviderTransport : IDisposable
         string key = Encoding.UTF8.GetString(utf8Secret);
         req.Headers.TryAddWithoutValidation("x-api-key", key);
         req.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
+    }
+
+    // ==================== DeepSeek API (/v1/models & /v1/chat/completions) ====================
+
+    private async Task<IReadOnlyList<ProviderModelCatalogItem>> ListDeepSeekModelsAsync(SealedSecret apiKey, CancellationToken ct)
+    {
+        var endpoint = new Uri($"https://{DeepSeekHost}/v1/models", UriKind.Absolute);
+        ValidateProviderEndpoint(endpoint, AiProviderKind.DeepSeek);
+
+        using HttpResponseMessage response = await apiKey.UseSecretAsync(async secretBytes =>
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, endpoint);
+            AddBearerHeader(req, secretBytes.Span);
+            return await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        }).ConfigureAwait(false);
+
+        if ((int)response.StatusCode is >= 300 and < 400)
+            throw new HttpRequestException($"Blocked HTTP redirect ({(int)response.StatusCode}) from DeepSeek endpoint.");
+
+        string body = await GeminiApiClient.ReadBoundedStringAsync(response.Content, MaxResponseBytes, ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+            throw new GeminiApiException((int)response.StatusCode, LogRedactor.Redact(body));
+
+        using var doc = JsonDocument.Parse(body, SafeJsonDocOptions);
+        var items = new List<ProviderModelCatalogItem>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (doc.RootElement.TryGetProperty("data", out var dataEl) && dataEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var mEl in dataEl.EnumerateArray())
+            {
+                string rawId = mEl.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? string.Empty : string.Empty;
+                string safeId;
+                try { safeId = GeminiApiClient.ValidateModelId(rawId); }
+                catch (ArgumentException) { continue; }
+
+                if (!seen.Add(safeId)) continue;
+
+                string displayName = safeId switch
+                {
+                    "deepseek-chat" => "DeepSeek V3 (Chat)",
+                    "deepseek-reasoner" => "DeepSeek R1 (Reasoner)",
+                    _ => safeId
+                };
+
+                items.Add(new ProviderModelCatalogItem(
+                    AiProviderKind.DeepSeek,
+                    safeId,
+                    displayName,
+                    131_072,
+                    "Доступна по вашему ключу DeepSeek"));
+            }
+        }
+
+        if (items.Count == 0)
+            items.AddRange(AiProviderCatalog.GetModelsForProvider(AiProviderKind.DeepSeek));
+
+        AiProviderCatalog.RegisterDiscoveredContextLimits(items);
+        return items;
+    }
+
+    private async Task<GeminiTurnResponse> SendDeepSeekTurnAsync(
+        SealedSecret apiKey,
+        IReadOnlyList<JsonNode> history,
+        GeminiRequestOptions options,
+        string systemInstruction,
+        CancellationToken ct)
+    {
+        string safeModel = GeminiApiClient.ValidateModelId(options.Model);
+        var endpoint = new Uri($"https://{DeepSeekHost}/v1/chat/completions", UriKind.Absolute);
+        ValidateProviderEndpoint(endpoint, AiProviderKind.DeepSeek);
+
+        var messages = new JsonArray
+        {
+            new JsonObject { ["role"] = "system", ["content"] = systemInstruction }
+        };
+
+        foreach (JsonNode node in history)
+        {
+            if (node is not JsonObject obj) continue;
+            string role = obj["role"]?.GetValue<string>() ?? "user";
+            var parts = obj["parts"] as JsonArray;
+            if (parts is null) continue;
+
+            if (role == "user")
+            {
+                var sb = new StringBuilder();
+                foreach (JsonNode? p in parts)
+                {
+                    if (p is not JsonObject po) continue;
+                    if (po["text"]?.GetValue<string>() is string txt)
+                    {
+                        if (sb.Length > 0) sb.AppendLine();
+                        sb.Append(txt);
+                    }
+                    else if (po["functionResponse"] is JsonObject fr)
+                    {
+                        string fnOut = fr["response"]?["output"]?.GetValue<string>() ?? "ok";
+                        string callId = fr["id"]?.GetValue<string>() ?? $"call_{Guid.NewGuid():N}";
+                        messages.Add(new JsonObject
+                        {
+                            ["role"] = "tool",
+                            ["tool_call_id"] = callId,
+                            ["content"] = fnOut
+                        });
+                    }
+                }
+                if (sb.Length > 0)
+                {
+                    messages.Add(new JsonObject { ["role"] = "user", ["content"] = sb.ToString() });
+                }
+            }
+            else if (role == "model")
+            {
+                var sb = new StringBuilder();
+                var toolCalls = new JsonArray();
+                foreach (JsonNode? p in parts)
+                {
+                    if (p is not JsonObject po) continue;
+                    if (po["text"]?.GetValue<string>() is string txt && po["thought"]?.GetValue<bool>() != true)
+                    {
+                        if (sb.Length > 0) sb.AppendLine();
+                        sb.Append(txt);
+                    }
+                    else if (po["functionCall"] is JsonObject fc)
+                    {
+                        string name = fc["name"]?.GetValue<string>() ?? string.Empty;
+                        string callId = fc["id"]?.GetValue<string>() ?? $"call_{Guid.NewGuid():N}";
+                        string argsJson = fc["args"]?.ToJsonString() ?? "{}";
+                        toolCalls.Add(new JsonObject
+                        {
+                            ["id"] = callId,
+                            ["type"] = "function",
+                            ["function"] = new JsonObject
+                            {
+                                ["name"] = name,
+                                ["arguments"] = argsJson
+                            }
+                        });
+                    }
+                }
+
+                var assistantMsg = new JsonObject { ["role"] = "assistant" };
+                if (sb.Length > 0) assistantMsg["content"] = sb.ToString();
+                else assistantMsg["content"] = string.Empty;
+                if (toolCalls.Count > 0) assistantMsg["tool_calls"] = toolCalls;
+                messages.Add(assistantMsg);
+            }
+            else if (role == "function")
+            {
+                foreach (JsonNode? p in parts)
+                {
+                    if (p is not JsonObject po || po["functionResponse"] is not JsonObject fr) continue;
+                    string fnOut = fr["response"]?["output"]?.GetValue<string>() ?? "ok";
+                    string callId = fr["id"]?.GetValue<string>() ?? $"call_{Guid.NewGuid():N}";
+                    messages.Add(new JsonObject
+                    {
+                        ["role"] = "tool",
+                        ["tool_call_id"] = callId,
+                        ["content"] = fnOut
+                    });
+                }
+            }
+        }
+
+        var payload = new JsonObject
+        {
+            ["model"] = safeModel,
+            ["messages"] = messages,
+            ["max_tokens"] = 8192
+        };
+
+        if (!safeModel.Contains("reasoner", StringComparison.OrdinalIgnoreCase))
+        {
+            var tools = new JsonArray();
+            if (options.EnableComputerUse)
+            {
+                foreach (var (name, desc, schema) in GetDesktopToolSchemas())
+                {
+                    tools.Add(new JsonObject
+                    {
+                        ["type"] = "function",
+                        ["function"] = new JsonObject
+                        {
+                            ["name"] = name,
+                            ["description"] = desc,
+                            ["parameters"] = schema.DeepClone()
+                        }
+                    });
+                }
+            }
+            if (options.EnableFileCreation)
+            {
+                tools.Add(new JsonObject
+                {
+                    ["type"] = "function",
+                    ["function"] = new JsonObject
+                    {
+                        ["name"] = "create_file",
+                        ["description"] = "Create a file inside the safe sandbox workspace.",
+                        ["parameters"] = new JsonObject
+                        {
+                            ["type"] = "object",
+                            ["properties"] = new JsonObject
+                            {
+                                ["relative_path"] = new JsonObject { ["type"] = "string" },
+                                ["content"] = new JsonObject { ["type"] = "string" },
+                                ["encoding"] = new JsonObject { ["type"] = "string" }
+                            },
+                            ["required"] = new JsonArray { "relative_path", "content" }
+                        }
+                    }
+                });
+            }
+            if (tools.Count > 0) payload["tools"] = tools;
+        }
+
+        return await PostDeepSeekJsonAsync(apiKey, endpoint, payload, ct).ConfigureAwait(false);
+    }
+
+    private async Task<GeminiTurnResponse> PostDeepSeekJsonAsync(SealedSecret apiKey, Uri endpoint, JsonObject payload, CancellationToken ct)
+    {
+        string json = payload.ToJsonString();
+        using HttpResponseMessage response = await apiKey.UseSecretAsync(async secretBytes =>
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json")
+            };
+            AddBearerHeader(req, secretBytes.Span);
+            return await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        }).ConfigureAwait(false);
+
+        if ((int)response.StatusCode is >= 300 and < 400)
+            throw new HttpRequestException($"Blocked HTTP redirect ({(int)response.StatusCode}) from DeepSeek endpoint.");
+
+        string body = await GeminiApiClient.ReadBoundedStringAsync(response.Content, MaxResponseBytes, ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+            throw new GeminiApiException((int)response.StatusCode, LogRedactor.Redact(body));
+
+        using var doc = JsonDocument.Parse(body, SafeJsonDocOptions);
+        var root = doc.RootElement;
+
+        string text = string.Empty;
+        string thought = string.Empty;
+        var calls = new List<GeminiFunctionCall>();
+        var rawParts = new JsonArray();
+
+        if (root.TryGetProperty("choices", out var choicesEl) && choicesEl.ValueKind == JsonValueKind.Array && choicesEl.GetArrayLength() > 0)
+        {
+            var msgEl = choicesEl[0].GetProperty("message");
+            if (msgEl.TryGetProperty("reasoning_content", out var rcEl) && rcEl.ValueKind == JsonValueKind.String)
+            {
+                thought = rcEl.GetString() ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(thought))
+                    rawParts.Add(new JsonObject { ["text"] = thought, ["thought"] = true });
+            }
+            if (msgEl.TryGetProperty("content", out var ctEl) && ctEl.ValueKind == JsonValueKind.String)
+            {
+                text = ctEl.GetString() ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(text))
+                    rawParts.Add(new JsonObject { ["text"] = text });
+            }
+            if (msgEl.TryGetProperty("tool_calls", out var tcEl) && tcEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var tc in tcEl.EnumerateArray())
+                {
+                    string callId = tc.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? Guid.NewGuid().ToString("N") : Guid.NewGuid().ToString("N");
+                    if (tc.TryGetProperty("function", out var fnEl))
+                    {
+                        string name = fnEl.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? string.Empty : string.Empty;
+                        string argsStr = fnEl.TryGetProperty("arguments", out var aEl) ? aEl.GetString() ?? "{}" : "{}";
+                        JsonNode argsNode;
+                        try { argsNode = JsonNode.Parse(argsStr) ?? new JsonObject(); }
+                        catch { argsNode = new JsonObject(); }
+                        calls.Add(new GeminiFunctionCall(name, argsNode, callId));
+                        rawParts.Add(new JsonObject
+                        {
+                            ["functionCall"] = new JsonObject
+                            {
+                                ["id"] = callId,
+                                ["name"] = name,
+                                ["args"] = argsNode.DeepClone()
+                            }
+                        });
+                    }
+                }
+            }
+        }
+
+        GeminiUsageMetadata? usage = null;
+        if (root.TryGetProperty("usage", out var uEl) && uEl.ValueKind == JsonValueKind.Object)
+        {
+            int promptTok = uEl.TryGetProperty("prompt_tokens", out var pt) && pt.TryGetInt32(out int pti) ? pti : 0;
+            int compTok = uEl.TryGetProperty("completion_tokens", out var ct2) && ct2.TryGetInt32(out int cti) ? cti : 0;
+            int totTok = uEl.TryGetProperty("total_tokens", out var tt) && tt.TryGetInt32(out int tti) ? tti : promptTok + compTok;
+            int cachedTok = uEl.TryGetProperty("prompt_cache_hit_tokens", out var ch) && ch.TryGetInt32(out int chi) ? chi : 0;
+            usage = new GeminiUsageMetadata(promptTok, compTok, totTok, cachedTok, 0);
+        }
+
+        var rawModelContent = new JsonObject
+        {
+            ["role"] = "model",
+            ["parts"] = rawParts
+        };
+
+        return new GeminiTurnResponse(text, calls, rawModelContent, thought, usage);
     }
 
     public void Dispose()
