@@ -760,8 +760,16 @@ public partial class MainWindow : Window
             persist = false;
         }
 
-        // Take top 16 distinct models so dropdown stays clean & fast
+        // Take up to 40 distinct models so dropdown stays clean & complete
         var modelsToConnect = discovered.Take(40).ToList();
+
+        // If user connects a Google AI Studio API key, clear any stale gcloud OAuth session so it cannot overwrite the key on restart
+        if (provider == AiProviderKind.GoogleGemini && _googleOAuthSession is not null)
+        {
+            _googleOAuth.ClearSession();
+            _googleOAuthSession = null;
+            UpdateGoogleAccountUi();
+        }
         ConfiguredModelEntry? preferredActive = null;
 
         foreach (var item in modelsToConnect)
@@ -839,7 +847,10 @@ public partial class MainWindow : Window
 
     private async Task RestoreGoogleOAuthSessionModelsOnStartupAsync()
     {
-        if (_googleOAuthSession is null) return;
+        // Never overwrite models that the user already configured with an API key in the Vault!
+        if (_googleOAuthSession is null || _configuredModels.Any(m => m.Provider == AiProviderKind.GoogleGemini && m.SavedInVault))
+            return;
+
         try
         {
             GoogleOAuthSession session = _googleOAuthSession;
