@@ -1405,7 +1405,8 @@ public sealed class GeminiAgentLoopIntegrationTests : IDisposable
                     win.AddModelConfirmBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
 
                     win.EnableComputerUseCheck.IsChecked = false;
-                    Assert.False(win.AutoFallbackOnOverloadCheck.IsChecked);
+                    Assert.True(win.AutoFallbackOnOverloadCheck.IsChecked);
+                    win.AutoFallbackOnOverloadCheck.IsChecked = false;
 
                     win.PromptBox.Text = "Привет при пике 503";
                     Task runTask = win.ExecutePromptAsync();
@@ -1811,6 +1812,88 @@ public sealed class GeminiAgentLoopIntegrationTests : IDisposable
         }
 
         Assert.Null(staEx);
+    }
+
+    [Fact]
+    public async Task OpenRouter_Vision503SafetyScreening_FallsBackToLiveUiMapWithToolsIntact_AndExecutesClickTool()
+    {
+        MultiProviderTransport.ResetOpenRouterImageCooldownsForTests();
+        var handler = new RecordingHandler(
+        [
+            // 1. Initial Vision + Tools request hits NVIDIA 503 content safety screening outage
+            (HttpStatusCode.ServiceUnavailable, """
+            {
+              "error": {
+                "code": 503,
+                "message": "Provider returned error",
+                "metadata": { "raw": "{\"error\":{\"message\":\"content safety screening is temporarily unavailable\"}}" }
+              }
+            }
+            """),
+            // 2. Immediate retry without image_url (using Live Screen UI Map + tools intact!) returns tool_calls click_at
+            (HttpStatusCode.OK, """
+            {
+              "choices": [{
+                "message": {
+                  "role": "assistant",
+                  "reasoning": "Clicking button from UI Map.",
+                  "content": "",
+                  "tool_calls": [{
+                    "id": "call_or_nemotron_1",
+                    "type": "function",
+                    "function": { "name": "click_at", "arguments": "{\"x\":500,\"y\":500}" }
+                  }]
+                }
+              }],
+              "usage": { "prompt_tokens": 350, "completion_tokens": 45, "total_tokens": 395 }
+            }
+            """),
+            // 3. Follow-up turn skips image_url immediately due to cached 10m cooldown and finishes cleanly
+            (HttpStatusCode.OK, """
+            {
+              "choices": [{
+                "message": {
+                  "role": "assistant",
+                  "content": "Клик через Nemotron выполнен успешно."
+                }
+              }],
+              "usage": { "prompt_tokens": 410, "completion_tokens": 20, "total_tokens": 430 }
+            }
+            """)
+        ]);
+
+        using var gemClient = new GeminiApiClient(handler);
+        using var multi = new MultiProviderTransport(handler);
+        using var secret = SealedSecret.Create("sk-or-v1-NemotronTestKey1234567890".AsSpan());
+        var fakeInput = new FakeInputAutomationService();
+        var policy = new ActionSecurityPolicyOptions { MinActionIntervalMs = 0, BlockSensitiveForegroundWindows = false };
+        var agent = new ComputerUseAgent(gemClient, new FakeScreenCaptureService(), fakeInput,
+            new ActionSecurityGuard(policy), new UniversalFileCreator(new SafeFileSandbox(_sandboxDir)), policy, multi);
+
+        string answer = await agent.RunTurnAsync(
+            secret,
+            "Click center button",
+            [],
+            [],
+            new GeminiRequestOptions(Model: "nvidia/nemotron-3.5-super-vl:free", EnableComputerUse: true, Provider: AiProviderKind.OpenRouter),
+            _ => Task.FromResult(true),
+            _ => { },
+            CancellationToken.None);
+
+        Assert.Equal("Клик через Nemotron выполнен успешно.", answer);
+        Assert.Single(fakeInput.ExecutedCalls);
+        Assert.Equal("click_at", fakeInput.ExecutedCalls[0]);
+        Assert.Equal(3, handler.RecordedRequests.Count);
+
+        // Request 0 had image_url + tools; Request 1 stripped image_url, injected UI Map, and KEPT tools!
+        Assert.Contains("image_url", handler.RecordedRequests[0].BodyJson, StringComparison.Ordinal);
+        Assert.Contains("\"tools\"", handler.RecordedRequests[0].BodyJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("image_url", handler.RecordedRequests[1].BodyJson, StringComparison.Ordinal);
+        Assert.Contains("Live Windows Screen UI Map", handler.RecordedRequests[1].BodyJson, StringComparison.Ordinal);
+        Assert.Contains("\"tools\"", handler.RecordedRequests[1].BodyJson, StringComparison.Ordinal);
+        // Request 2 skipped image_url directly via cooldown without wasting an extra 503 roundtrip!
+        Assert.DoesNotContain("image_url", handler.RecordedRequests[2].BodyJson, StringComparison.Ordinal);
+        MultiProviderTransport.ResetOpenRouterImageCooldownsForTests();
     }
 
     private sealed class FakeScreenCaptureService : IScreenCaptureService

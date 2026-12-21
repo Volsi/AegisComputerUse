@@ -62,6 +62,7 @@ public partial class MainWindow : Window
     };
 
     private readonly MultiModelVault _multiVault;
+    private readonly bool _isCustomVaultForTests;
     private readonly GeminiApiClient _apiClient;
     private readonly MultiProviderTransport _multiProvider;
     private readonly bool _ownsApiClient;
@@ -74,6 +75,7 @@ public partial class MainWindow : Window
     private readonly List<ConfiguredModelEntry> _configuredModels = [];
     private readonly Dictionary<AiProviderKind, IReadOnlyList<ProviderModelCatalogItem>> _liveModelsByProvider = [];
     private readonly Dictionary<string, ComputerUseToolMode> _adaptedModeByModel = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DateTimeOffset> _modelCooldownUntil = new(StringComparer.OrdinalIgnoreCase);
     private ConfiguredModelEntry? _activeModel;
 
     private readonly ObservableCollection<AttachmentViewItem> _attachments = [];
@@ -128,6 +130,7 @@ public partial class MainWindow : Window
         MultiProviderTransport? customMultiProvider = null)
     {
         _multiVault = customVault ?? new MultiModelVault();
+        _isCustomVaultForTests = customVault is not null;
         _ownsApiClient = customApiClient is null;
         _ownsMultiProvider = customMultiProvider is null;
         _apiClient = customApiClient ?? new GeminiApiClient();
@@ -169,18 +172,21 @@ public partial class MainWindow : Window
         UpdateSidebarDirectoryUi();
         RefreshHardeningBadge();
         TryAutoLoadDpapiVault();
-        LoadSavedGoogleOAuthSession();
+        if (!_isCustomVaultForTests)
+        {
+            LoadSavedGoogleOAuthSession();
+        }
         PopulateProviderVersions(_selectedSettingsProvider);
         RefreshConfiguredModelsUi();
         RefreshUnifiedSelectorUi();
         UpdateUsageUi();
-        SaveAppSettings();
 
         _voiceCapture.UtteranceCompleted += OnLiveVoiceUtteranceCompleted;
         _voiceCapture.SpeechActivityChanged += OnLiveVoiceSpeechActivityChanged;
         _inputAutomation.CursorAction += OnAgentCursorAction;
         _inputAutomation.PreserveUserCursorPosition = VirtualAiCursorCheck?.IsChecked != false;
         LoadAppSettings();
+        SaveAppSettings();
 
         SourceInitialized += OnSourceInitialized;
         Loaded += async (_, _) =>
@@ -304,12 +310,115 @@ public partial class MainWindow : Window
             {
                 var loaded = _multiVault.LoadEntries();
                 _configuredModels.AddRange(loaded);
+                if (!_isCustomVaultForTests && _configuredModels.Count > 0)
+                {
+                    HealAndEnrichConfiguredVaultModels();
+                }
                 _activeModel = _configuredModels.FirstOrDefault();
             }
         }
         catch
         {
             // Keep UI responsive; user can unlock or reconfigure inside Settings
+        }
+    }
+
+    private void HealAndEnrichConfiguredVaultModels()
+    {
+        bool changed = false;
+
+        // 1. Prune non-chat utility / dead 404 models from saved Vault so user never hits broken models in dropdown or failover
+        for (int i = _configuredModels.Count - 1; i >= 0; i--)
+        {
+            var m = _configuredModels[i];
+            bool isDead404 = m.Provider == AiProviderKind.GoogleGemini &&
+                             (string.Equals(m.ModelId, "gemini-2.5-flash", StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(m.ModelId, "gemini-2.5-flash-lite", StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(m.ModelId, "gemini-2.5-pro", StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(m.ModelId, "gemini-2.0-flash", StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(m.ModelId, "gemini-4-argon", StringComparison.OrdinalIgnoreCase));
+
+            if (isDead404 || AiProviderCatalog.IsExcludedNonChatUtilityModel(m.Provider, m.ModelId))
+            {
+                m.Dispose();
+                _configuredModels.RemoveAt(i);
+                changed = true;
+            }
+        }
+
+        // 2. Ensure proven working Google Gemini & direct Gemma 4 models exist if user has a saved Google key
+        var googleSource = _configuredModels.FirstOrDefault(m => m.Provider == AiProviderKind.GoogleGemini && m.SavedInVault && !m.Secret.IsDisposed);
+        if (googleSource is not null)
+        {
+            (string Id, string Name)[] essentialGoogle =
+            [
+                ("gemini-flash-lite-latest", "Gemini Flash-Lite"),
+                ("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"),
+                ("gemini-3.1-flash-lite-preview", "Gemini 3.1 Flash-Lite"),
+                ("gemini-helium", "Gemini Helium"),
+                ("gemini-4-helium", "Gemini 4 Helium"),
+                ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+                ("gemma-4-31b-it", "Gemma 4 31B (Google Direct)"),
+                ("gemma-4-26b-a4b-it", "Gemma 4 26B A4B (Google Direct)"),
+                ("gemini-robotics-er-2-preview", "Gemini Robotics ER 2")
+            ];
+
+            foreach (var (id, name) in essentialGoogle)
+            {
+                if (!_configuredModels.Any(m => m.Provider == AiProviderKind.GoogleGemini && string.Equals(m.ModelId, id, StringComparison.OrdinalIgnoreCase)))
+                {
+                    SealedSecret cloned = googleSource.Secret.UseSecret(chars => SealedSecret.Create(chars));
+                    _configuredModels.Add(new ConfiguredModelEntry(
+                        Guid.NewGuid().ToString("N"),
+                        AiProviderKind.GoogleGemini,
+                        id,
+                        name,
+                        "MEDIUM",
+                        savedInVault: true,
+                        cloned));
+                    changed = true;
+                }
+            }
+        }
+
+        // 3. Ensure proven working free OpenRouter models exist if user has a saved OpenRouter key
+        var orSource = _configuredModels.FirstOrDefault(m => m.Provider == AiProviderKind.OpenRouter && m.SavedInVault && !m.Secret.IsDisposed);
+        if (orSource is not null)
+        {
+            foreach (var cat in AiProviderCatalog.GetModelsForProvider(AiProviderKind.OpenRouter))
+            {
+                if (!_configuredModels.Any(m => m.Provider == AiProviderKind.OpenRouter && string.Equals(m.ModelId, cat.ModelId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    SealedSecret cloned = orSource.Secret.UseSecret(chars => SealedSecret.Create(chars));
+                    _configuredModels.Add(new ConfiguredModelEntry(
+                        Guid.NewGuid().ToString("N"),
+                        AiProviderKind.OpenRouter,
+                        cat.ModelId,
+                        cat.DisplayName,
+                        "MEDIUM",
+                        savedInVault: true,
+                        cloned));
+                    changed = true;
+                }
+            }
+        }
+
+        // 4. Sort configured models so working high-quota models appear at the top
+        var ordered = _configuredModels
+            .OrderByDescending(m => AiProviderCatalog.GetFreeTierPriorityScore(m.Provider, m.ModelId))
+            .ThenBy(m => m.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        _configuredModels.Clear();
+        _configuredModels.AddRange(ordered);
+
+        if (changed)
+        {
+            var persisted = _configuredModels.Where(m => m.SavedInVault && !m.Secret.IsDisposed).ToList();
+            if (persisted.Count > 0)
+            {
+                try { _multiVault.SaveEntries(persisted); } catch { }
+            }
         }
     }
 
@@ -789,8 +898,14 @@ public partial class MainWindow : Window
             }
         }
 
-        // Take up to 40 distinct models so dropdown stays clean & complete
-        var modelsToConnect = discovered.Take(40).ToList();
+        // Filter non-chat utilities on large live catalogs and rank proven working free-quota models first
+        IEnumerable<ProviderModelCatalogItem> filteredCatalog = discovered.Count > 5
+            ? discovered
+                .Where(m => !AiProviderCatalog.IsExcludedNonChatUtilityModel(provider, m.ModelId))
+                .OrderByDescending(m => AiProviderCatalog.GetFreeTierPriorityScore(provider, m.ModelId))
+            : discovered;
+
+        var modelsToConnect = filteredCatalog.Take(55).ToList();
 
         // If user connects a Google AI Studio API key, clear any stale gcloud OAuth session so it cannot overwrite the key on restart
         if (provider == AiProviderKind.GoogleGemini && _googleOAuthSession is not null)
@@ -3082,8 +3197,10 @@ public partial class MainWindow : Window
         SettingsProxyBox.Text = string.Empty;
     }
 
-    private static string GetAppSettingsPath() =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AegisComputerUse", "settings.json");
+    private string GetAppSettingsPath() =>
+        _isCustomVaultForTests
+            ? Path.Combine(_multiVault.VaultDirectory, "settings.json")
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AegisComputerUse", "settings.json");
 
     private void LoadAppSettings()
     {
@@ -3105,9 +3222,16 @@ public partial class MainWindow : Window
                 }
             }
 
-            if (node["autoFallback"] is JsonNode fallbackNode && fallbackNode.GetValue<bool>() is bool fb)
+            if (node["autoFallbackV2"] is JsonNode fbV2Node && fbV2Node.GetValue<bool>())
             {
-                AutoFallbackOnOverloadCheck.IsChecked = fb;
+                if (node["autoFallback"] is JsonNode fallbackNode && fallbackNode.GetValue<bool>() is bool fb)
+                {
+                    AutoFallbackOnOverloadCheck.IsChecked = fb;
+                }
+            }
+            else
+            {
+                AutoFallbackOnOverloadCheck.IsChecked = true;
             }
 
             if (node["autoSendVoice"] is JsonNode autoSendNode && autoSendNode.GetValue<bool>() is bool asv)
@@ -3186,7 +3310,8 @@ public partial class MainWindow : Window
             {
                 ["proxy"] = SettingsProxyBox?.Text.Trim() ?? string.Empty,
                 ["showGatewayOnStartup"] = showGatewayOnStartup,
-                ["autoFallback"] = AutoFallbackOnOverloadCheck?.IsChecked ?? false,
+                ["autoFallback"] = AutoFallbackOnOverloadCheck?.IsChecked ?? true,
+                ["autoFallbackV2"] = true,
                 ["autoSendVoice"] = AutoSendVoiceCheck?.IsChecked ?? false,
                 ["liveVoice"] = _isLiveVoiceActive,
                 ["realTimeScreen"] = RealTimeScreenWatchCheck?.IsChecked ?? true,
@@ -3295,27 +3420,6 @@ public partial class MainWindow : Window
             RequireConfirmationOnTypingCommands = CommandConfirmCheck.IsChecked == true
         };
 
-        var guard = new ActionSecurityGuard(policy);
-        var sandbox = new SafeFileSandbox(_sandboxRoot);
-        var fileCreator = new UniversalFileCreator(sandbox);
-        var agent = new ComputerUseAgent(_apiClient, _screenCapture, _inputAutomation, guard, fileCreator, policy, _multiProvider)
-        {
-            TransientServerRetryBaseDelay = AgentRetryBaseDelayForTests
-        };
-
-        string modelCacheKey = $"{modelToRun.Provider}:{modelToRun.ModelId}";
-        ComputerUseToolMode initialMode = _adaptedModeByModel.TryGetValue(modelCacheKey, out var cachedMode)
-            ? cachedMode
-            : ComputerUseToolMode.Auto;
-
-        var options = new GeminiRequestOptions(
-            Model: modelToRun.ModelId,
-            ThinkingLevel: modelToRun.ThinkingLevel,
-            ToolMode: initialMode,
-            EnableComputerUse: EnableComputerUseCheck.IsChecked == true,
-            EnableFileCreation: EnableFileCreationCheck.IsChecked == true,
-            Provider: modelToRun.Provider);
-
         AddUserMessage(
             string.IsNullOrWhiteSpace(prompt) ? $"[Прикреплено файлов: {attachmentsSnapshot.Count}]" : prompt,
             userThumbs);
@@ -3334,9 +3438,8 @@ public partial class MainWindow : Window
         ChatScroll.ScrollToEnd();
 
         int historyCountBeforeTurn = _history.Count;
-        bool primarySucceeded = false;
-        ConfiguredModelEntry? pendingFailoverModel = null;
-        string? pendingFailoverReason = null;
+        var triedModelKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        const int maxFailoverHops = 6;
 
         void RollbackFailedHistory()
         {
@@ -3346,109 +3449,231 @@ public partial class MainWindow : Window
             }
         }
 
+        static string BuildModelKey(ConfiguredModelEntry m) => $"{m.Provider}:{m.ModelId}";
+
         try
         {
-            await _agentRunAsync(agent, modelToRun.Secret, prompt, attachmentsSnapshot, options, _runCts.Token);
-            primarySucceeded = true;
-            _lastFailedPrompt = null;
-        }
-        catch (OperationCanceledException)
-        {
-            RollbackFailedHistory();
-            _lastFailedPrompt = new FailedPromptRetryData(prompt, attachmentsSnapshot, userThumbs);
-            AddStatusCard("ОСТАНОВЛЕНО", "Выполнение прервано.", "#F59E0B", "#21190C", "#78350F", "⏹", BuildErrorActionBar(modelToRun, null));
-        }
-        catch (GeminiApiException ex) when (ex.StatusCode == 404)
-        {
-            RollbackFailedHistory();
-            _lastFailedPrompt = new FailedPromptRetryData(prompt, attachmentsSnapshot, userThumbs);
-            AddStatusCard(
-                "МОДЕЛЬ НЕ НАЙДЕНА (404)",
-                $"{LogRedactor.Redact(ex.Message)}\n\n💡 Модель «{modelToRun.ModelId}» недоступна для вашего ключа или не поддерживается в API v1beta.\nОткройте «⚙ Настройки» → выберите работающую модель («gemini-flash-lite-latest» или «gemini-3.6-flash») или нажмите «⚡ Определить доступные модели».",
-                "#EF4444", "#261215", "#7F1D1D", "⛔",
-                BuildErrorActionBar(modelToRun, ex));
-        }
-        catch (GeminiApiException ex) when (ex.StatusCode == 429)
-        {
-            RollbackFailedHistory();
-            _lastFailedPrompt = new FailedPromptRetryData(prompt, attachmentsSnapshot, userThumbs);
-            var failover = allowAutoFailover && AutoFallbackOnOverloadCheck?.IsChecked == true
-                ? GetFailoverCandidates(modelToRun).FirstOrDefault()
-                : null;
-            if (failover is not null)
+            var currentModel = modelToRun;
+
+            for (int hop = 0; hop <= maxFailoverHops; hop++)
             {
-                pendingFailoverModel = failover;
-                pendingFailoverReason = $"Модель «{modelToRun.DisplayName}» исчерпала лимит (HTTP 429) → автоматически переключаюсь на «{failover.DisplayName}» ({AiProviderCatalog.GetProviderDisplayName(failover.Provider)}).";
+                string currentKey = BuildModelKey(currentModel);
+                triedModelKeys.Add(currentKey);
+
+                ComputerUseToolMode initialMode = _adaptedModeByModel.TryGetValue(currentKey, out var cachedMode)
+                    ? cachedMode
+                    : ComputerUseToolMode.Auto;
+
+                var currentOptions = new GeminiRequestOptions(
+                    Model: currentModel.ModelId,
+                    ThinkingLevel: currentModel.ThinkingLevel,
+                    ToolMode: initialMode,
+                    EnableComputerUse: EnableComputerUseCheck.IsChecked == true,
+                    EnableFileCreation: EnableFileCreationCheck.IsChecked == true,
+                    Provider: currentModel.Provider);
+
+                var guard = new ActionSecurityGuard(policy);
+                var sandbox = new SafeFileSandbox(_sandboxRoot);
+                var fileCreator = new UniversalFileCreator(sandbox);
+                var currentAgent = new ComputerUseAgent(_apiClient, _screenCapture, _inputAutomation, guard, fileCreator, policy, _multiProvider)
+                {
+                    TransientServerRetryBaseDelay = AgentRetryBaseDelayForTests
+                };
+
+                AgentRunningLabel.Text = $"{currentModel.DisplayName} анализирует...";
+                using var hopTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(_runCts.Token);
+                if (allowAutoFailover && AutoFallbackOnOverloadCheck?.IsChecked == true)
+                {
+                    hopTimeoutCts.CancelAfter(TimeSpan.FromSeconds(45));
+                }
+
+                try
+                {
+                    await _agentRunAsync(currentAgent, currentModel.Secret, prompt, attachmentsSnapshot, currentOptions, hopTimeoutCts.Token);
+                    if (currentAgent.LastEffectiveToolMode != ComputerUseToolMode.Auto)
+                    {
+                        _adaptedModeByModel[currentKey] = currentAgent.LastEffectiveToolMode;
+                    }
+                    _modelCooldownUntil.Remove(currentKey);
+                    _lastFailedPrompt = null;
+                    break;
+                }
+                catch (OperationCanceledException) when (!_runCts.IsCancellationRequested &&
+                                                         allowAutoFailover &&
+                                                         AutoFallbackOnOverloadCheck?.IsChecked == true &&
+                                                         hop < maxFailoverHops)
+                {
+                    RollbackFailedHistory();
+                    _lastFailedPrompt = new FailedPromptRetryData(prompt, attachmentsSnapshot, userThumbs);
+                    _modelCooldownUntil[currentKey] = DateTimeOffset.UtcNow.AddMinutes(3);
+
+                    var nextOnTimeout = GetFailoverCandidates(currentModel, triedModelKeys).FirstOrDefault();
+                    if (nextOnTimeout is not null)
+                    {
+                        var timedOutModel = currentModel;
+                        _activeModel = nextOnTimeout;
+                        currentModel = nextOnTimeout;
+                        RefreshConfiguredModelsUi();
+                        RefreshUnifiedSelectorUi();
+                        UpdateUsageUi();
+                        SaveAppSettings();
+
+                        AddStatusCard(
+                            "АВТО-ПЕРЕКЛЮЧЕНИЕ МОДЕЛИ",
+                            $"Модель «{timedOutModel.DisplayName}» не ответила за 45 сек → автоматически переключено на быструю рабочую модель «{nextOnTimeout.DisplayName}» ({AiProviderCatalog.GetProviderDisplayName(nextOnTimeout.Provider)}).",
+                            "#38BDF8", "#0A1B2A", "#1E3A5F", "⚡");
+                        continue;
+                    }
+
+                    AddStatusCard("ТАЙМ-АУТ МОДЕЛИ", $"Модель «{currentModel.DisplayName}» превысила время ожидания ответа.", "#F59E0B", "#21190C", "#78350F", "⏳", BuildErrorActionBar(currentModel, null));
+                    break;
+                }
+                catch (OperationCanceledException)
+                {
+                    RollbackFailedHistory();
+                    _lastFailedPrompt = new FailedPromptRetryData(prompt, attachmentsSnapshot, userThumbs);
+                    AddStatusCard("ОСТАНОВЛЕНО", "Выполнение прервано.", "#F59E0B", "#21190C", "#78350F", "⏹", BuildErrorActionBar(currentModel, null));
+                    break;
+                }
+                catch (GeminiApiException ex) when (ex.StatusCode is 400 or 404 or 429 or 500 or 502 or 503 or 504 or 529)
+                {
+                    RollbackFailedHistory();
+                    _lastFailedPrompt = new FailedPromptRetryData(prompt, attachmentsSnapshot, userThumbs);
+
+                    bool isFailoverEligible = ex.StatusCode is 404 or 429 or 500 or 502 or 503 or 504 or 529 ||
+                                              (ex.StatusCode == 400 && (ex.Message.Contains("modality", StringComparison.OrdinalIgnoreCase) ||
+                                                                        ex.Message.Contains("no longer available", StringComparison.OrdinalIgnoreCase) ||
+                                                                        ex.Message.Contains("toolcall model requires", StringComparison.OrdinalIgnoreCase)));
+
+                    if (isFailoverEligible)
+                    {
+                        TimeSpan cooldown = ex.StatusCode switch
+                        {
+                            400 or 404 => TimeSpan.FromMinutes(60),
+                            429 when ex.ParseRateLimitInfo() is { IsZeroLimit: true } or { IsDailyLimit: true } => TimeSpan.FromMinutes(30),
+                            429 => TimeSpan.FromMinutes(2),
+                            _ => TimeSpan.FromSeconds(90)
+                        };
+                        _modelCooldownUntil[currentKey] = DateTimeOffset.UtcNow.Add(cooldown);
+                    }
+
+                    ConfiguredModelEntry? nextFailover = null;
+                    if (isFailoverEligible &&
+                        allowAutoFailover &&
+                        AutoFallbackOnOverloadCheck?.IsChecked == true &&
+                        hop < maxFailoverHops)
+                    {
+                        nextFailover = GetFailoverCandidates(currentModel, triedModelKeys).FirstOrDefault();
+
+                        // If user only added a single Google model and didn't click LoadModelsFromKey, auto-provision proven Flash-Lite backup from same Google key
+                        if (nextFailover is null &&
+                            currentModel.Provider == AiProviderKind.GoogleGemini &&
+                            !currentModel.Secret.IsDisposed)
+                        {
+                            (string Id, string Name)[] backups =
+                            [
+                                ("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"),
+                                ("gemini-flash-lite-latest", "Gemini Flash-Lite")
+                            ];
+                            foreach (var (bId, bName) in backups)
+                            {
+                                string bKey = $"{AiProviderKind.GoogleGemini}:{bId}";
+                                if (!triedModelKeys.Contains(bKey))
+                                {
+                                    nextFailover = EnsureOrActivateModelFromExistingGoogleKey(currentModel, bId, bName);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    if (nextFailover is not null)
+                    {
+                        var failedModel = currentModel;
+                        _activeModel = nextFailover;
+                        currentModel = nextFailover;
+                        RefreshConfiguredModelsUi();
+                        RefreshUnifiedSelectorUi();
+                        UpdateUsageUi();
+                        SaveAppSettings();
+
+                        string reasonTag = ex.StatusCode switch
+                        {
+                            429 => "лимит токенов/запросов HTTP 429",
+                            404 => "модель недоступна HTTP 404",
+                            400 => "несовместимая модальность HTTP 400",
+                            _ => $"сервер перегружен HTTP {ex.StatusCode}"
+                        };
+
+                        AddStatusCard(
+                            "АВТО-ПЕРЕКЛЮЧЕНИЕ МОДЕЛИ",
+                            $"Модель «{failedModel.DisplayName}» ({reasonTag}) → автоматически переключено на рабочую модель «{nextFailover.DisplayName}» ({AiProviderCatalog.GetProviderDisplayName(nextFailover.Provider)}).",
+                            "#38BDF8", "#0A1B2A", "#1E3A5F", "⚡");
+                        continue;
+                    }
+
+                    if (ex.StatusCode == 404)
+                    {
+                        AddStatusCard(
+                            "МОДЕЛЬ НЕ НАЙДЕНА (404)",
+                            $"{LogRedactor.Redact(ex.ExtractShortMessage())}\n\n💡 Модель «{currentModel.ModelId}» недоступна или устарела.\nВыберите рабочую модель («gemini-3.5-flash-lite», «gemini-flash-lite-latest» или «nvidia/nemotron-3.5-super-vl:free»).",
+                            "#EF4444", "#261215", "#7F1D1D", "⛔",
+                            BuildErrorActionBar(currentModel, ex));
+                    }
+                    else if (ex.StatusCode == 429)
+                    {
+                        AddStatusCard(
+                            "КВОТА API ИСЧЕРПАНА (429)",
+                            FormatRateLimitMessage(currentModel.ModelId, ex),
+                            "#F59E0B", "#21190C", "#78350F", "⏳",
+                            BuildErrorActionBar(currentModel, ex));
+                    }
+                    else if (ex.StatusCode is 500 or 502 or 503 or 504 or 529)
+                    {
+                        AddStatusCard(
+                            $"СЕРВЕР ПЕРЕГРУЖЕН ({ex.StatusCode})",
+                            FormatTransientOverloadMessage(currentModel.ModelId, ex),
+                            "#F59E0B", "#21190C", "#78350F", "⏳",
+                            BuildErrorActionBar(currentModel, ex));
+                    }
+                    else
+                    {
+                        AddStatusCard(
+                            "ОШИБКА ЗАПРОСА (400)",
+                            LogRedactor.Redact(ex.ExtractShortMessage()),
+                            "#EF4444", "#261215", "#7F1D1D", "⛔",
+                            BuildErrorActionBar(currentModel, ex));
+                    }
+                    break;
+                }
+                catch (GeminiApiException ex) when (ex.StatusCode is 401 or 403)
+                {
+                    RollbackFailedHistory();
+                    _lastFailedPrompt = new FailedPromptRetryData(prompt, attachmentsSnapshot, userThumbs);
+                    AddStatusCard(
+                        $"ДОСТУП ОТКЛОНЁН ({ex.StatusCode})",
+                        FormatForbiddenMessage(currentModel.ModelId, ex),
+                        "#EF4444", "#261215", "#7F1D1D", "⛔",
+                        BuildErrorActionBar(currentModel, ex));
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    RollbackFailedHistory();
+                    _lastFailedPrompt = new FailedPromptRetryData(prompt, attachmentsSnapshot, userThumbs);
+                    AddStatusCard("ОШИБКА", LogRedactor.Redact(ex.Message), "#EF4444", "#261215", "#7F1D1D", "⛔", BuildErrorActionBar(currentModel, null));
+                    break;
+                }
             }
-            else
-            {
-                AddStatusCard(
-                    "КВОТА API ИСЧЕРПАНА (429)",
-                    FormatRateLimitMessage(modelToRun.ModelId, ex),
-                    "#F59E0B", "#21190C", "#78350F", "⏳",
-                    BuildErrorActionBar(modelToRun, ex));
-            }
-        }
-        catch (GeminiApiException ex) when (ex.StatusCode is 401 or 403)
-        {
-            RollbackFailedHistory();
-            _lastFailedPrompt = new FailedPromptRetryData(prompt, attachmentsSnapshot, userThumbs);
-            AddStatusCard(
-                $"ДОСТУП ОТКЛОНЁН ({ex.StatusCode})",
-                FormatForbiddenMessage(modelToRun.ModelId, ex),
-                "#EF4444", "#261215", "#7F1D1D", "⛔",
-                BuildErrorActionBar(modelToRun, ex));
-        }
-        catch (GeminiApiException ex) when (ex.StatusCode is 500 or 502 or 503 or 504 or 529)
-        {
-            RollbackFailedHistory();
-            _lastFailedPrompt = new FailedPromptRetryData(prompt, attachmentsSnapshot, userThumbs);
-            var failover = allowAutoFailover && AutoFallbackOnOverloadCheck?.IsChecked == true
-                ? GetFailoverCandidates(modelToRun).FirstOrDefault()
-                : null;
-            if (failover is not null)
-            {
-                pendingFailoverModel = failover;
-                pendingFailoverReason = $"Модель «{modelToRun.DisplayName}» перегружена (HTTP {ex.StatusCode}) → автоматически переключаюсь на «{failover.DisplayName}» ({AiProviderCatalog.GetProviderDisplayName(failover.Provider)}).";
-            }
-            else
-            {
-                AddStatusCard(
-                    $"СЕРВЕР ПЕРЕГРУЖЕН ({ex.StatusCode})",
-                    FormatTransientOverloadMessage(modelToRun.ModelId, ex),
-                    "#F59E0B", "#21190C", "#78350F", "⏳",
-                    BuildErrorActionBar(modelToRun, ex));
-            }
-        }
-        catch (Exception ex)
-        {
-            RollbackFailedHistory();
-            _lastFailedPrompt = new FailedPromptRetryData(prompt, attachmentsSnapshot, userThumbs);
-            AddStatusCard("ОШИБКА", LogRedactor.Redact(ex.Message), "#EF4444", "#261215", "#7F1D1D", "⛔", BuildErrorActionBar(modelToRun, null));
         }
         finally
         {
-            if (primarySucceeded && agent.LastEffectiveToolMode != ComputerUseToolMode.Auto)
-            {
-                _adaptedModeByModel[modelCacheKey] = agent.LastEffectiveToolMode;
-            }
             _runCts.Dispose();
             _runCts = null;
             _agentCursorOverlay?.HideOverlay();
             AgentRunningPill.Visibility = Visibility.Collapsed;
             RunButton.Visibility = Visibility.Visible;
             StopButton.Visibility = Visibility.Collapsed;
-        }
-
-        if (pendingFailoverModel is not null && _lastFailedPrompt is not null)
-        {
-            _activeModel = pendingFailoverModel;
-            RefreshConfiguredModelsUi();
-            RefreshUnifiedSelectorUi();
-            UpdateUsageUi();
-            SaveAppSettings();
-            AddStatusCard("АВТО-ПЕРЕКЛЮЧЕНИЕ МОДЕЛИ", pendingFailoverReason ?? "Переключение на резервную облачную модель.", "#38BDF8", "#0A1B2A", "#1E3A5F", "⚡");
-            await ExecutePromptAsync(_lastFailedPrompt, allowAutoFailover: false);
         }
     }
 
@@ -3503,18 +3728,41 @@ public partial class MainWindow : Window
         return added;
     }
 
-    private List<ConfiguredModelEntry> GetFailoverCandidates(ConfiguredModelEntry primary)
+    private List<ConfiguredModelEntry> GetFailoverCandidates(ConfiguredModelEntry primary, HashSet<string>? excludedKeys = null)
     {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+
+        int ScoreCandidate(ConfiguredModelEntry m)
+        {
+            int score = AiProviderCatalog.GetFreeTierPriorityScore(m.Provider, m.ModelId);
+            if (m.Provider != primary.Provider)
+            {
+                score += 8;
+            }
+            return score;
+        }
+
         return _configuredModels
-            .Where(m => !m.Secret.IsDisposed &&
-                        !(m.Provider == primary.Provider && string.Equals(m.ModelId, primary.ModelId, StringComparison.OrdinalIgnoreCase)))
-            .OrderByDescending(m => m.Provider != primary.Provider)
-            .ThenByDescending(m => m.ModelId.Contains(":free", StringComparison.OrdinalIgnoreCase) ||
-                                   m.ModelId.Contains("flash-lite", StringComparison.OrdinalIgnoreCase) ||
-                                   m.ModelId.Contains("gpt-5", StringComparison.OrdinalIgnoreCase) ||
-                                   m.ModelId.Contains("sonnet", StringComparison.OrdinalIgnoreCase) ||
-                                   m.ModelId.Contains("deepseek-chat", StringComparison.OrdinalIgnoreCase))
-            .ThenByDescending(m => m.ModelId.Contains("flash", StringComparison.OrdinalIgnoreCase))
+            .Where(m =>
+            {
+                if (m.Secret.IsDisposed) return false;
+                if (m.Provider == primary.Provider && string.Equals(m.ModelId, primary.ModelId, StringComparison.OrdinalIgnoreCase))
+                    return false;
+
+                string key = $"{m.Provider}:{m.ModelId}";
+                if (excludedKeys is not null && excludedKeys.Contains(key))
+                    return false;
+
+                if (_modelCooldownUntil.TryGetValue(key, out var until))
+                {
+                    if (now < until) return false;
+                    _modelCooldownUntil.Remove(key);
+                }
+
+                return !AiProviderCatalog.IsKnownRetiredOrZeroFreeQuotaModel(m.Provider, m.ModelId);
+            })
+            .OrderByDescending(ScoreCandidate)
+            .ThenBy(m => m.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
 
@@ -3660,9 +3908,9 @@ public partial class MainWindow : Window
         string shortMsg = LogRedactor.Redact(ex.ExtractShortMessage());
         return $"Серверы провайдера для «{modelId}» сейчас испытывают высокую нагрузку (HTTP {ex.StatusCode} — пик спроса).\n" +
                $"• Ответ API: {shortMsg}\n\n" +
-               "💡 Это временный сбой на стороне серверов Google (ваш API-ключ действителен и работает):\n" +
+               "💡 Это временный сбой на стороне серверов провайдера (ваш API-ключ действителен и работает):\n" +
                "1. Нажмите «🔄 Повторить запрос» — система выполнит повторные попытки с экспоненциальной задержкой.\n" +
-               "2. Либо переключитесь на модель «gemini-flash-lite-latest» или «gemini-3.6-flash».";
+               "2. Либо переключитесь на модель «gemini-3.5-flash-lite», «gemini-flash-lite-latest» или «nvidia/nemotron-3.5-super-vl:free».";
     }
 
     internal static string FormatRateLimitMessage(string modelId, GeminiApiException ex)

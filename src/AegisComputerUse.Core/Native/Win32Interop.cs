@@ -412,4 +412,108 @@ public static class Win32Interop
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static extern int GetClassNameW(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+    public static string GetWindowClassName(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return string.Empty;
+        var sb = new StringBuilder(128);
+        int len = GetClassNameW(hwnd, sb, sb.Capacity);
+        return len > 0 ? sb.ToString(0, len) : string.Empty;
+    }
+
+    public static string BuildLiveDesktopUiContext(RECT? targetBounds = null)
+    {
+        try
+        {
+            int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            int vw = Math.Max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
+            int vh = Math.Max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
+
+            if (targetBounds is RECT tb && (tb.Right - tb.Left) > 10 && (tb.Bottom - tb.Top) > 10)
+            {
+                vx = tb.Left;
+                vy = tb.Top;
+                vw = tb.Right - tb.Left;
+                vh = tb.Bottom - tb.Top;
+            }
+
+            (int nx, int ny) NormalizeCenter(RECT r)
+            {
+                double cx = ((r.Left + r.Right) * 0.5 - vx) / vw * 1000.0;
+                double cy = ((r.Top + r.Bottom) * 0.5 - vy) / vh * 1000.0;
+                return (Math.Clamp((int)Math.Round(cx), 0, 1000), Math.Clamp((int)Math.Round(cy), 0, 1000));
+            }
+
+            var sb = new StringBuilder(1024);
+            sb.AppendLine("[Live Windows Screen UI Map — normalized coordinates 0..1000]");
+
+            IntPtr fg = GetForegroundWindow();
+            if (fg != IntPtr.Zero && GetWindowRect(fg, out var fgRect))
+            {
+                string fgTitle = GetWindowTitle(fg);
+                var (fcx, fcy) = NormalizeCenter(fgRect);
+                sb.AppendLine($"Active Window: \"{fgTitle}\" center=({fcx},{fcy})");
+
+                int childCount = 0;
+                EnumChildWindows(fg, (childHwnd, _) =>
+                {
+                    if (childCount >= 30) return false;
+                    if (!IsWindowVisible(childHwnd)) return true;
+                    if (!GetWindowRect(childHwnd, out var cr)) return true;
+                    int cw = cr.Right - cr.Left;
+                    int ch = cr.Bottom - cr.Top;
+                    if (cw < 8 || ch < 8) return true;
+
+                    string cText = GetWindowTitle(childHwnd).Trim();
+                    string cClass = GetWindowClassName(childHwnd);
+                    if (string.IsNullOrWhiteSpace(cText) &&
+                        !cClass.Contains("Button", StringComparison.OrdinalIgnoreCase) &&
+                        !cClass.Contains("Edit", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+
+                    if (cText.Length > 60) cText = cText[..57] + "...";
+                    var (cx, cy) = NormalizeCenter(cr);
+                    sb.AppendLine($"  • [{cClass}] \"{cText}\" at ({cx},{cy})");
+                    childCount++;
+                    return true;
+                }, IntPtr.Zero);
+            }
+
+            int topCount = 0;
+            sb.AppendLine("Visible Windows:");
+            EnumWindows((hWnd, _) =>
+            {
+                if (topCount >= 12) return false;
+                if (!IsWindowVisible(hWnd)) return true;
+                string title = GetWindowTitle(hWnd).Trim();
+                if (string.IsNullOrWhiteSpace(title) || title == "Program Manager") return true;
+                if (!GetWindowRect(hWnd, out var wr)) return true;
+                if ((wr.Right - wr.Left) < 40 || (wr.Bottom - wr.Top) < 30) return true;
+
+                if (title.Length > 70) title = title[..67] + "...";
+                var (wx, wy) = NormalizeCenter(wr);
+                sb.AppendLine($"  - \"{title}\" center=({wx},{wy})");
+                topCount++;
+                return true;
+            }, IntPtr.Zero);
+
+            return sb.ToString().TrimEnd();
+        }
+        catch
+        {
+            return "[Live Windows Screen UI Map unavailable]";
+        }
+    }
 }

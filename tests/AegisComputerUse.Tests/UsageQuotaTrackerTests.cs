@@ -144,6 +144,33 @@ public sealed class UsageQuotaTrackerTests
 
         var models = AiProviderCatalog.GetModelsForProvider(AiProviderKind.OpenRouter);
         Assert.Contains(models, m => m.ModelId == "deepseek/deepseek-r1:free");
+        Assert.Contains(models, m => m.ModelId == "nvidia/nemotron-3.5-super-vl:free");
+        Assert.Equal("~z-ai/glm-latest:free",
+            MultiProviderTransport.ValidateProviderModelId(AiProviderKind.OpenRouter, "~z-ai/glm-latest:free"));
         Assert.Equal("openrouter.ai", MultiProviderTransport.GetExpectedHost(AiProviderKind.OpenRouter));
+    }
+
+    [Fact]
+    public void FailoverPriority_ExcludesDeadAndUtilityModels_AndRanksVerifiedWorkingModelsFirst()
+    {
+        // Utility / zero-free-quota / broken models must be excluded from failover
+        Assert.True(AiProviderCatalog.IsExcludedNonChatUtilityModel(AiProviderKind.GoogleGemini, "gemini-3.8-flash-tts"));
+        Assert.True(AiProviderCatalog.IsExcludedNonChatUtilityModel(AiProviderKind.GoogleGemini, "gemini-transcribe-1"));
+        Assert.True(AiProviderCatalog.IsExcludedNonChatUtilityModel(AiProviderKind.OpenRouter, "google/lyria-4"));
+        Assert.True(AiProviderCatalog.IsExcludedNonChatUtilityModel(AiProviderKind.OpenRouter, "nvidia/nemotron-3-ultra-550b-a55b:free"));
+        Assert.True(AiProviderCatalog.IsExcludedNonChatUtilityModel(AiProviderKind.OpenRouter, "scaledown/toolcall-fast:free"));
+        Assert.True(AiProviderCatalog.IsKnownRetiredOrZeroFreeQuotaModel(AiProviderKind.GoogleGemini, "gemini-2.5-computer-use-preview-10-2025"));
+        Assert.True(AiProviderCatalog.IsKnownRetiredOrZeroFreeQuotaModel(AiProviderKind.GoogleGemini, "gemini-4-argon"));
+
+        // Verified working models must rank high (> 850) and not be excluded
+        Assert.False(AiProviderCatalog.IsKnownRetiredOrZeroFreeQuotaModel(AiProviderKind.GoogleGemini, "gemini-3.5-flash-lite"));
+        Assert.False(AiProviderCatalog.IsKnownRetiredOrZeroFreeQuotaModel(AiProviderKind.GoogleGemini, "gemini-flash-lite-latest"));
+        Assert.False(AiProviderCatalog.IsKnownRetiredOrZeroFreeQuotaModel(AiProviderKind.GoogleGemini, "gemma-4-31b-it"));
+        Assert.False(AiProviderCatalog.IsKnownRetiredOrZeroFreeQuotaModel(AiProviderKind.OpenRouter, "nvidia/nemotron-3.5-super-vl:free"));
+        Assert.False(AiProviderCatalog.IsKnownRetiredOrZeroFreeQuotaModel(AiProviderKind.OpenRouter, "liquid/lfm-3-1.7b:free"));
+
+        Assert.True(AiProviderCatalog.GetFreeTierPriorityScore(AiProviderKind.GoogleGemini, "gemini-3.5-flash-lite") >
+                    AiProviderCatalog.GetFreeTierPriorityScore(AiProviderKind.GoogleGemini, "gemini-3.8-flash"));
+        Assert.True(AiProviderCatalog.GetFreeTierPriorityScore(AiProviderKind.OpenRouter, "nvidia/nemotron-3.5-super-vl:free") > 900);
     }
 }

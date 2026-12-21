@@ -374,9 +374,13 @@ public sealed class ComputerUseAgent
                modelId.Contains("flash-lite", StringComparison.OrdinalIgnoreCase) ||
                modelId.Contains("gemini-3.5", StringComparison.OrdinalIgnoreCase) ||
                modelId.Contains("gemini-3.6", StringComparison.OrdinalIgnoreCase) ||
+               modelId.Contains("gemini-3.1", StringComparison.OrdinalIgnoreCase) ||
                modelId.Contains("gemini-2.0", StringComparison.OrdinalIgnoreCase) ||
                modelId.Contains("gemini-1.5", StringComparison.OrdinalIgnoreCase) ||
-               modelId.StartsWith("gemma", StringComparison.OrdinalIgnoreCase);
+               modelId.Contains("helium", StringComparison.OrdinalIgnoreCase) ||
+               modelId.Contains("hydrogen", StringComparison.OrdinalIgnoreCase) ||
+               modelId.Contains("robotics", StringComparison.OrdinalIgnoreCase) ||
+               modelId.Contains("gemma", StringComparison.OrdinalIgnoreCase);
     }
 
     public static JsonObject BuildThinkingConfig(string modelId, string thinkingLevel)
@@ -511,7 +515,7 @@ public sealed class ComputerUseAgent
             }
             catch (GeminiApiException ex) when (ex.StatusCode is 500 or 502 or 503 or 504 or 529 && attempt < maxTransientRetries)
             {
-                double baseMs = Math.Max(1000, TransientServerRetryBaseDelay.TotalMilliseconds);
+                double baseMs = Math.Max(5, TransientServerRetryBaseDelay.TotalMilliseconds);
                 double delayMs = attempt == 0 ? baseMs * 1.25 : baseMs * 2.5;
                 TimeSpan wait = TimeSpan.FromMilliseconds(delayMs);
                 emitEvent(new AgentEvent(AgentEventKind.Progress,

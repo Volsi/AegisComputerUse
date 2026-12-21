@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -8,6 +9,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using AegisComputerUse.Core.Native;
 using AegisComputerUse.Core.Security;
 
 namespace AegisComputerUse.Core.Gemini;
@@ -20,7 +22,10 @@ public sealed partial class MultiProviderTransport : IDisposable
     public const string OpenRouterHost = "openrouter.ai";
     private const int MaxResponseBytes = 16 * 1024 * 1024;
 
-    [System.Text.RegularExpressions.GeneratedRegex(@"^[a-zA-Z0-9._\-]{1,64}/[a-zA-Z0-9._\-]{1,96}(:[a-zA-Z0-9._\-]{1,32})?$", System.Text.RegularExpressions.RegexOptions.CultureInvariant)]
+    private static readonly ConcurrentDictionary<string, bool> OpenRouterImageCapableModels = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, DateTimeOffset> OpenRouterImageFilterCooldownUntil = new(StringComparer.OrdinalIgnoreCase);
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"^~?[a-zA-Z0-9._\-]{1,64}/[a-zA-Z0-9._\-]{1,96}(:[a-zA-Z0-9._\-]{1,32})?$", System.Text.RegularExpressions.RegexOptions.CultureInvariant)]
     private static partial System.Text.RegularExpressions.Regex OpenRouterModelIdRegex();
 
     public static string ValidateProviderModelId(AiProviderKind provider, string model)
@@ -1428,6 +1433,11 @@ public sealed partial class MultiProviderTransport : IDisposable
                     }
                 }
             }
+            if (string.IsNullOrWhiteSpace(text) && calls.Count == 0 && !string.IsNullOrWhiteSpace(thought))
+            {
+                text = thought.Trim();
+                rawParts.Add(new JsonObject { ["text"] = text });
+            }
         }
 
         GeminiUsageMetadata? usage = null;
@@ -1487,6 +1497,24 @@ public sealed partial class MultiProviderTransport : IDisposable
                 catch (ArgumentException) { continue; }
 
                 if (!seen.Add(safeId)) continue;
+                if (AiProviderCatalog.IsExcludedNonChatUtilityModel(AiProviderKind.OpenRouter, safeId)) continue;
+
+                bool supportsImages = false;
+                if (mEl.TryGetProperty("architecture", out var archEl) &&
+                    archEl.ValueKind == JsonValueKind.Object &&
+                    archEl.TryGetProperty("input_modalities", out var inModEl) &&
+                    inModEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var mod in inModEl.EnumerateArray())
+                    {
+                        if (string.Equals(mod.GetString(), "image", StringComparison.OrdinalIgnoreCase))
+                        {
+                            supportsImages = true;
+                            break;
+                        }
+                    }
+                }
+                OpenRouterImageCapableModels[safeId] = supportsImages;
 
                 string name = mEl.TryGetProperty("name", out var nEl) && nEl.GetString() is string dn && !string.IsNullOrWhiteSpace(dn)
                     ? dn.Trim()
@@ -1523,9 +1551,7 @@ public sealed partial class MultiProviderTransport : IDisposable
         }
 
         var sortedFree = freeItems
-            .OrderByDescending(x => x.ModelId.Contains("deepseek", StringComparison.OrdinalIgnoreCase))
-            .ThenByDescending(x => x.ModelId.Contains("vl", StringComparison.OrdinalIgnoreCase) || x.ModelId.Contains("gemini", StringComparison.OrdinalIgnoreCase))
-            .ThenByDescending(x => x.ModelId.Contains("llama", StringComparison.OrdinalIgnoreCase) || x.ModelId.Contains("qwen", StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(x => AiProviderCatalog.GetFreeTierPriorityScore(AiProviderKind.OpenRouter, x.ModelId))
             .ThenBy(x => x.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
@@ -1540,6 +1566,38 @@ public sealed partial class MultiProviderTransport : IDisposable
         return combined;
     }
 
+    public static bool SupportsOpenRouterImages(string modelId)
+    {
+        if (string.IsNullOrWhiteSpace(modelId)) return false;
+
+        if (OpenRouterImageFilterCooldownUntil.TryGetValue(modelId, out var cooldownUntil))
+        {
+            if (DateTimeOffset.UtcNow < cooldownUntil)
+                return false;
+            OpenRouterImageFilterCooldownUntil.TryRemove(modelId, out _);
+        }
+
+        if (OpenRouterImageCapableModels.TryGetValue(modelId, out bool discovered))
+            return discovered;
+
+        // Heuristic fallback when model was added directly without calling ListOpenRouterModelsAsync first
+        return modelId.Contains("-vl", StringComparison.OrdinalIgnoreCase) ||
+               modelId.Contains("vision", StringComparison.OrdinalIgnoreCase) ||
+               modelId.Contains("omni", StringComparison.OrdinalIgnoreCase) ||
+               modelId.Contains("gemma-4", StringComparison.OrdinalIgnoreCase) ||
+               modelId.Contains("gemini", StringComparison.OrdinalIgnoreCase) ||
+               modelId.Contains("gpt-4o", StringComparison.OrdinalIgnoreCase) ||
+               modelId.Contains("gpt-4.1", StringComparison.OrdinalIgnoreCase) ||
+               modelId.Contains("gpt-5", StringComparison.OrdinalIgnoreCase) ||
+               modelId.Contains("claude-3", StringComparison.OrdinalIgnoreCase) ||
+               modelId.Contains("claude-sonnet", StringComparison.OrdinalIgnoreCase) ||
+               modelId.Contains("claude-opus", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(modelId, "openrouter/free", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static void ResetOpenRouterImageCooldownsForTests() =>
+        OpenRouterImageFilterCooldownUntil.Clear();
+
     private async Task<GeminiTurnResponse> SendOpenRouterTurnAsync(
         SealedSecret apiKey,
         IReadOnlyList<JsonNode> history,
@@ -1551,10 +1609,56 @@ public sealed partial class MultiProviderTransport : IDisposable
         var endpoint = new Uri($"https://{OpenRouterHost}/api/v1/chat/completions", UriKind.Absolute);
         ValidateProviderEndpoint(endpoint, AiProviderKind.OpenRouter);
 
+        bool canSendImages = SupportsOpenRouterImages(safeModel);
+        var (initialPayload, hadImagesInHistory) = BuildOpenRouterPayload(
+            safeModel, history, options, systemInstruction, includeImages: canSendImages, includeTools: true);
+
+        try
+        {
+            return await PostOpenRouterJsonAsync(apiKey, endpoint, initialPayload, ct).ConfigureAwait(false);
+        }
+        catch (GeminiApiException ex) when (canSendImages && hadImagesInHistory &&
+                                            ex.StatusCode is 400 or 404 or 415 or 422 or 500 or 502 or 503)
+        {
+            // Upstream image safety microservice down (e.g. NVIDIA "content safety screening is temporarily unavailable")
+            // or model endpoint rejected image_url -> cache 10m image bypass and retry immediately WITH tools + Live Screen UI Map!
+            OpenRouterImageFilterCooldownUntil[safeModel] = DateTimeOffset.UtcNow.AddMinutes(10);
+
+            var (textUiPayload, _) = BuildOpenRouterPayload(
+                safeModel, history, options, systemInstruction, includeImages: false, includeTools: true);
+
+            try
+            {
+                return await PostOpenRouterJsonAsync(apiKey, endpoint, textUiPayload, ct).ConfigureAwait(false);
+            }
+            catch (GeminiApiException ex2) when (ex2.StatusCode is 400 or 404 or 500 or 502 or 503 && textUiPayload.ContainsKey("tools"))
+            {
+                textUiPayload.Remove("tools");
+                return await PostOpenRouterJsonAsync(apiKey, endpoint, textUiPayload, ct).ConfigureAwait(false);
+            }
+        }
+        catch (GeminiApiException ex) when (ex.StatusCode is 400 or 404 or 500 or 502 or 503 && initialPayload.ContainsKey("tools"))
+        {
+            initialPayload.Remove("tools");
+            return await PostOpenRouterJsonAsync(apiKey, endpoint, initialPayload, ct).ConfigureAwait(false);
+        }
+    }
+
+    private static (JsonObject Payload, bool HadImagesInHistory) BuildOpenRouterPayload(
+        string safeModel,
+        IReadOnlyList<JsonNode> history,
+        GeminiRequestOptions options,
+        string systemInstruction,
+        bool includeImages,
+        bool includeTools)
+    {
         var messages = new JsonArray
         {
             new JsonObject { ["role"] = "system", ["content"] = systemInstruction }
         };
+
+        bool hadImagesInHistory = false;
+        string? cachedUiMap = null;
 
         foreach (JsonNode node in history)
         {
@@ -1567,7 +1671,7 @@ public sealed partial class MultiProviderTransport : IDisposable
             {
                 var contentParts = new JsonArray();
                 var textOnly = new StringBuilder();
-                bool hasImages = false;
+                bool messageHasAttachedImage = false;
 
                 foreach (JsonNode? p in parts)
                 {
@@ -1584,12 +1688,22 @@ public sealed partial class MultiProviderTransport : IDisposable
                         string b64 = idObj["data"]?.GetValue<string>() ?? string.Empty;
                         if (mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(b64))
                         {
-                            hasImages = true;
-                            contentParts.Add(new JsonObject
+                            hadImagesInHistory = true;
+                            if (includeImages)
                             {
-                                ["type"] = "image_url",
-                                ["image_url"] = new JsonObject { ["url"] = $"data:{mime};base64,{b64}" }
-                            });
+                                messageHasAttachedImage = true;
+                                contentParts.Add(new JsonObject
+                                {
+                                    ["type"] = "image_url",
+                                    ["image_url"] = new JsonObject { ["url"] = $"data:{mime};base64,{b64}" }
+                                });
+                            }
+                            else
+                            {
+                                cachedUiMap ??= Win32Interop.BuildLiveDesktopUiContext();
+                                if (textOnly.Length > 0) textOnly.AppendLine();
+                                textOnly.Append(cachedUiMap);
+                            }
                         }
                     }
                     else if (po["functionResponse"] is JsonObject fr)
@@ -1605,7 +1719,7 @@ public sealed partial class MultiProviderTransport : IDisposable
                     }
                 }
 
-                if (hasImages)
+                if (messageHasAttachedImage)
                 {
                     messages.Add(new JsonObject { ["role"] = "user", ["content"] = contentParts });
                 }
@@ -1672,33 +1786,26 @@ public sealed partial class MultiProviderTransport : IDisposable
             ["max_tokens"] = 4096
         };
 
-        var tools = new JsonArray();
-        foreach (var (name, desc, schema) in EnumerateToolDefinitions(options))
+        if (includeTools)
         {
-            tools.Add(new JsonObject
+            var tools = new JsonArray();
+            foreach (var (name, desc, schema) in EnumerateToolDefinitions(options))
             {
-                ["type"] = "function",
-                ["function"] = new JsonObject
+                tools.Add(new JsonObject
                 {
-                    ["name"] = name,
-                    ["description"] = desc,
-                    ["parameters"] = schema.DeepClone()
-                }
-            });
+                    ["type"] = "function",
+                    ["function"] = new JsonObject
+                    {
+                        ["name"] = name,
+                        ["description"] = desc,
+                        ["parameters"] = schema.DeepClone()
+                    }
+                });
+            }
+            if (tools.Count > 0) payload["tools"] = tools;
         }
-        if (tools.Count > 0) payload["tools"] = tools;
 
-        try
-        {
-            return await PostOpenRouterJsonAsync(apiKey, endpoint, payload, ct).ConfigureAwait(false);
-        }
-        catch (GeminiApiException ex) when (ex.StatusCode is 400 or 404 or 500 or 502 or 503 && payload.ContainsKey("tools"))
-        {
-            // Many OpenRouter :free endpoints return 400/503 when given complex tool schemas + screenshots;
-            // retry cleanly without tools so the model still answers immediately.
-            payload.Remove("tools");
-            return await PostOpenRouterJsonAsync(apiKey, endpoint, payload, ct).ConfigureAwait(false);
-        }
+        return (payload, hadImagesInHistory);
     }
 
     private async Task<GeminiTurnResponse> PostOpenRouterJsonAsync(SealedSecret apiKey, Uri endpoint, JsonObject payload, CancellationToken ct)
@@ -1770,6 +1877,11 @@ public sealed partial class MultiProviderTransport : IDisposable
                         });
                     }
                 }
+            }
+            if (string.IsNullOrWhiteSpace(text) && calls.Count == 0 && !string.IsNullOrWhiteSpace(thought))
+            {
+                text = thought.Trim();
+                rawParts.Add(new JsonObject { ["text"] = text });
             }
         }
 
