@@ -5,6 +5,8 @@ using AegisComputerUse.Core.Security;
 
 namespace AegisComputerUse.Core.Native;
 
+public sealed record AgentCursorTelemetry(int ScreenX, int ScreenY, string ActionLabel, bool IsClick);
+
 public interface IInputAutomationService
 {
     Task<string> ExecuteAsync(
@@ -19,6 +21,13 @@ public interface IInputAutomationService
 
 public sealed class InputAutomationService : IInputAutomationService
 {
+    /// <summary>
+    /// When enabled, saves the user's real hardware cursor position before each AI mouse action
+    /// and restores it immediately afterward so the user's mouse is not stranded while the virtual AI cursor acts.
+    /// </summary>
+    public bool PreserveUserCursorPosition { get; set; } = true;
+
+    public event Action<AgentCursorTelemetry>? CursorAction;
     private static readonly Dictionary<string, ushort> KeyMap = new(StringComparer.OrdinalIgnoreCase)
     {
         ["ctrl"] = 0x11, ["control"] = 0x11, ["lcontrol"] = 0xA2, ["rcontrol"] = 0xA3,
@@ -66,6 +75,39 @@ public sealed class InputAutomationService : IInputAutomationService
         int originY,
         CancellationToken ct)
     {
+        bool hasSavedCursor = Win32Interop.GetCursorPos(out var savedCursor);
+        bool movedCursor = false;
+
+        void NotifyAndMove(int px, int py, string label, bool isClick)
+        {
+            movedCursor = true;
+            CursorAction?.Invoke(new AgentCursorTelemetry(px, py, label, isClick));
+            MoveCursor(px, py);
+        }
+
+        try
+        {
+            return await ExecuteCoreAsync(functionName, args, screenWidth, screenHeight, originX, originY, NotifyAndMove, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (PreserveUserCursorPosition && movedCursor && hasSavedCursor)
+            {
+                Win32Interop.SetCursorPos(savedCursor.X, savedCursor.Y);
+            }
+        }
+    }
+
+    private async Task<string> ExecuteCoreAsync(
+        string functionName,
+        JsonElement args,
+        int screenWidth,
+        int screenHeight,
+        int originX,
+        int originY,
+        Action<int, int, string, bool> notifyAndMove,
+        CancellationToken ct)
+    {
         switch (functionName)
         {
             case "click":
@@ -74,10 +116,10 @@ public sealed class InputAutomationService : IInputAutomationService
             case "left_click_at":
             {
                 var (px, py) = ReadAndMapPoint(args, "x", "y", screenWidth, screenHeight, originX, originY);
-                MoveCursor(px, py);
-
                 string btn = args.TryGetProperty("button", out var bEl) ? bEl.GetString()?.ToLowerInvariant() ?? "left" : "left";
                 int count = args.TryGetProperty("click_count", out var cEl) && cEl.TryGetInt32(out int cnt) ? cnt : 1;
+
+                notifyAndMove(px, py, btn == "right" ? "ПКМ" : count >= 2 ? "Двойной клик" : "Клик", true);
 
                 if (btn == "right")
                 {
@@ -115,7 +157,7 @@ public sealed class InputAutomationService : IInputAutomationService
             case "double_click_coordinate":
             {
                 var (px, py) = ReadAndMapPoint(args, "x", "y", screenWidth, screenHeight, originX, originY);
-                MoveCursor(px, py);
+                notifyAndMove(px, py, "Двойной клик", true);
                 ClickMouse(Win32Interop.MOUSEEVENTF_LEFTDOWN, Win32Interop.MOUSEEVENTF_LEFTUP);
                 await Task.Delay(55, ct).ConfigureAwait(false);
                 ClickMouse(Win32Interop.MOUSEEVENTF_LEFTDOWN, Win32Interop.MOUSEEVENTF_LEFTUP);
@@ -126,7 +168,7 @@ public sealed class InputAutomationService : IInputAutomationService
             case "triple_click_at":
             {
                 var (px, py) = ReadAndMapPoint(args, "x", "y", screenWidth, screenHeight, originX, originY);
-                MoveCursor(px, py);
+                notifyAndMove(px, py, "Тройной клик", true);
                 for (int i = 0; i < 3; i++)
                 {
                     ClickMouse(Win32Interop.MOUSEEVENTF_LEFTDOWN, Win32Interop.MOUSEEVENTF_LEFTUP);
@@ -139,7 +181,7 @@ public sealed class InputAutomationService : IInputAutomationService
             case "right_click_at":
             {
                 var (px, py) = ReadAndMapPoint(args, "x", "y", screenWidth, screenHeight, originX, originY);
-                MoveCursor(px, py);
+                notifyAndMove(px, py, "ПКМ", true);
                 ClickMouse(Win32Interop.MOUSEEVENTF_RIGHTDOWN, Win32Interop.MOUSEEVENTF_RIGHTUP);
                 return $"Right-clicked at ({px}, {py})";
             }
@@ -148,7 +190,7 @@ public sealed class InputAutomationService : IInputAutomationService
             case "middle_click_at":
             {
                 var (px, py) = ReadAndMapPoint(args, "x", "y", screenWidth, screenHeight, originX, originY);
-                MoveCursor(px, py);
+                notifyAndMove(px, py, "СКМ", true);
                 ClickMouse(Win32Interop.MOUSEEVENTF_MIDDLEDOWN, Win32Interop.MOUSEEVENTF_MIDDLEUP);
                 return $"Middle-clicked at ({px}, {py})";
             }
@@ -161,7 +203,7 @@ public sealed class InputAutomationService : IInputAutomationService
             case "mouse_move":
             {
                 var (px, py) = ReadAndMapPoint(args, "x", "y", screenWidth, screenHeight, originX, originY);
-                MoveCursor(px, py);
+                notifyAndMove(px, py, "Наведение", false);
                 return $"Moved cursor to ({px}, {py})";
             }
 

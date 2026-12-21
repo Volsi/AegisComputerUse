@@ -86,6 +86,7 @@ public partial class MainWindow : Window
     private readonly UsageQuotaTracker _quotaTracker = new();
     private readonly GoogleOAuthService _googleOAuth = new();
     private GoogleOAuthSession? _googleOAuthSession;
+    private AgentCursorOverlayWindow? _agentCursorOverlay;
     private bool _isSidebarCollapsed;
     private readonly ObservableCollection<ModelMenuItem> _popupModelItems = [];
     private readonly ObservableCollection<ConfiguredModelViewItem> _settingsModelItems = [];
@@ -173,6 +174,8 @@ public partial class MainWindow : Window
 
         _voiceCapture.UtteranceCompleted += OnLiveVoiceUtteranceCompleted;
         _voiceCapture.SpeechActivityChanged += OnLiveVoiceSpeechActivityChanged;
+        _inputAutomation.CursorAction += OnAgentCursorAction;
+        _inputAutomation.PreserveUserCursorPosition = VirtualAiCursorCheck?.IsChecked != false;
         LoadAppSettings();
 
         SourceInitialized += OnSourceInitialized;
@@ -245,6 +248,8 @@ public partial class MainWindow : Window
     private void OnWindowClosed(object? sender, EventArgs e)
     {
         CloseAllPopups();
+        _agentCursorOverlay?.Close();
+        _agentCursorOverlay = null;
         _submenuSwitchTimer.Stop();
         _runCts?.Cancel();
         _runCts?.Dispose();
@@ -1758,6 +1763,28 @@ public partial class MainWindow : Window
 
     private void OnToolToggleChanged(object sender, RoutedEventArgs e) => RefreshUnifiedSelectorUi();
 
+    private void OnVirtualCursorToggleChanged(object sender, RoutedEventArgs e)
+    {
+        bool enabled = VirtualAiCursorCheck?.IsChecked == true;
+        _inputAutomation.PreserveUserCursorPosition = enabled;
+        if (!enabled)
+        {
+            _agentCursorOverlay?.HideOverlay();
+        }
+    }
+
+    private void OnAgentCursorAction(AgentCursorTelemetry telemetry)
+    {
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (!IsLoaded || VirtualAiCursorCheck?.IsChecked != true)
+                return;
+
+            _agentCursorOverlay ??= new AgentCursorOverlayWindow();
+            _agentCursorOverlay.MoveToScreenPoint(telemetry.ScreenX, telemetry.ScreenY, telemetry.ActionLabel, telemetry.IsClick);
+        });
+    }
+
     private void OnSelectWindowScopeClick(object sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: WindowScopeItem item })
@@ -3084,6 +3111,7 @@ public partial class MainWindow : Window
             }
             _runCts.Dispose();
             _runCts = null;
+            _agentCursorOverlay?.HideOverlay();
             AgentRunningPill.Visibility = Visibility.Collapsed;
             RunButton.Visibility = Visibility.Visible;
             StopButton.Visibility = Visibility.Collapsed;
