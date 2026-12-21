@@ -1298,42 +1298,16 @@ public sealed class MultiProviderTransport : IDisposable
         if (!safeModel.Contains("reasoner", StringComparison.OrdinalIgnoreCase))
         {
             var tools = new JsonArray();
-            if (options.EnableComputerUse)
-            {
-                foreach (var (name, desc, schema) in GetDesktopToolSchemas())
-                {
-                    tools.Add(new JsonObject
-                    {
-                        ["type"] = "function",
-                        ["function"] = new JsonObject
-                        {
-                            ["name"] = name,
-                            ["description"] = desc,
-                            ["parameters"] = schema.DeepClone()
-                        }
-                    });
-                }
-            }
-            if (options.EnableFileCreation)
+            foreach (var (name, desc, schema) in EnumerateToolDefinitions(options))
             {
                 tools.Add(new JsonObject
                 {
                     ["type"] = "function",
                     ["function"] = new JsonObject
                     {
-                        ["name"] = "create_file",
-                        ["description"] = "Create a file inside the safe sandbox workspace.",
-                        ["parameters"] = new JsonObject
-                        {
-                            ["type"] = "object",
-                            ["properties"] = new JsonObject
-                            {
-                                ["relative_path"] = new JsonObject { ["type"] = "string" },
-                                ["content"] = new JsonObject { ["type"] = "string" },
-                                ["encoding"] = new JsonObject { ["type"] = "string" }
-                            },
-                            ["required"] = new JsonArray { "relative_path", "content" }
-                        }
+                        ["name"] = name,
+                        ["description"] = desc,
+                        ["parameters"] = schema.DeepClone()
                     }
                 });
             }
