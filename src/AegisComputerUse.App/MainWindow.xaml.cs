@@ -2671,46 +2671,98 @@ public partial class MainWindow : Window
         }
     }
 
+    private string? _workingGeminiSttModelId;
+
+    private async Task<string?> TranscribeWithGeminiFallbackAsync(SealedSecret googleSecret, string? preferredModelId)
+    {
+        var candidates = new List<string>();
+        void AddCandidate(string? id)
+        {
+            if (string.IsNullOrWhiteSpace(id)) return;
+            if (id.Contains("computer-use", StringComparison.OrdinalIgnoreCase) ||
+                id.StartsWith("gemma", StringComparison.OrdinalIgnoreCase))
+                return;
+            if (!candidates.Contains(id, StringComparer.OrdinalIgnoreCase))
+                candidates.Add(id);
+        }
+
+        AddCandidate(_workingGeminiSttModelId);
+        AddCandidate(preferredModelId);
+        AddCandidate("gemini-2.5-flash");
+        AddCandidate("gemini-2.5-flash-lite");
+        AddCandidate("gemini-3.5-flash");
+        AddCandidate("gemini-3.6-flash");
+        AddCandidate("gemini-3.8-flash");
+        AddCandidate("gemini-flash-latest");
+
+        foreach (var entry in _configuredModels.Where(m => m.Provider == AiProviderKind.GoogleGemini && !m.Secret.IsDisposed))
+        {
+            if (entry.ModelId.Contains("flash", StringComparison.OrdinalIgnoreCase))
+                AddCandidate(entry.ModelId);
+        }
+
+        GeminiApiException? lastErr = null;
+        foreach (string sttId in candidates)
+        {
+            try
+            {
+                string? result = await _apiClient.TranscribeAudioAsync(googleSecret, sttId, _pendingSttWavBuffer!, CancellationToken.None);
+                _workingGeminiSttModelId = sttId;
+                return result;
+            }
+            catch (GeminiApiException ex) when (ex.StatusCode is 400 or 404 or 429)
+            {
+                lastErr = ex;
+                if (string.Equals(_workingGeminiSttModelId, sttId, StringComparison.OrdinalIgnoreCase))
+                    _workingGeminiSttModelId = null;
+            }
+        }
+
+        if (lastErr is not null)
+            throw lastErr;
+        return null;
+    }
+
+    private byte[]? _pendingSttWavBuffer;
+
     private async Task<string?> TranscribeWithConfiguredProviderAsync(byte[] wav)
     {
-        if (_activeModel is { Provider: AiProviderKind.GoogleGemini, Secret.IsDisposed: false } gemModel)
+        _pendingSttWavBuffer = wav;
+        try
         {
-            string sttModelId = gemModel.ModelId.Contains("computer-use", StringComparison.OrdinalIgnoreCase)
-                ? "gemini-flash-lite-latest"
-                : gemModel.ModelId;
-            return await _apiClient.TranscribeAudioAsync(gemModel.Secret, sttModelId, wav, CancellationToken.None);
-        }
-        if (_activeModel is { Provider: AiProviderKind.OpenAI, Secret.IsDisposed: false })
-        {
-            return await _multiProvider.TranscribeAudioOpenAiAsync(_activeModel.Secret, wav, CancellationToken.None);
-        }
-
-        // OpenRouter / DeepSeek / Anthropic do not expose a direct WAV transcription endpoint;
-        // prefer a free-tier-friendly Gemini Flash-Lite/Flash model (never computer-use-preview!) or OpenAI Whisper.
-        var sttModel = _configuredModels
-            .Where(m => !m.Secret.IsDisposed && m.Provider is AiProviderKind.GoogleGemini or AiProviderKind.OpenAI)
-            .OrderByDescending(m => m.Provider == AiProviderKind.GoogleGemini &&
-                                    m.ModelId.Contains("flash-lite", StringComparison.OrdinalIgnoreCase))
-            .ThenByDescending(m => m.Provider == AiProviderKind.GoogleGemini &&
-                                   m.ModelId.Contains("flash", StringComparison.OrdinalIgnoreCase) &&
-                                   !m.ModelId.Contains("computer-use", StringComparison.OrdinalIgnoreCase))
-            .ThenByDescending(m => !m.ModelId.Contains("computer-use", StringComparison.OrdinalIgnoreCase))
-            .FirstOrDefault();
-
-        if (sttModel is not null)
-        {
-            if (sttModel.Provider == AiProviderKind.GoogleGemini)
+            if (_activeModel is { Provider: AiProviderKind.GoogleGemini, Secret.IsDisposed: false } gemModel)
             {
-                string sttModelId = sttModel.ModelId.Contains("computer-use", StringComparison.OrdinalIgnoreCase)
-                    ? "gemini-flash-lite-latest"
-                    : sttModel.ModelId;
-                return await _apiClient.TranscribeAudioAsync(sttModel.Secret, sttModelId, wav, CancellationToken.None);
+                return await TranscribeWithGeminiFallbackAsync(gemModel.Secret, gemModel.ModelId);
             }
-            return await _multiProvider.TranscribeAudioOpenAiAsync(sttModel.Secret, wav, CancellationToken.None);
-        }
+            if (_activeModel is { Provider: AiProviderKind.OpenAI, Secret.IsDisposed: false })
+            {
+                return await _multiProvider.TranscribeAudioOpenAiAsync(_activeModel.Secret, wav, CancellationToken.None);
+            }
 
-        AddStatusCard("ГОЛОС", "Текущий провайдер не поддерживает прямое распознавание WAV. Добавьте в ⚙ также ключ Google Gemini или OpenAI для голосового ввода.", "#F59E0B", "#21190C", "#78350F", "🎙");
-        return null;
+            // OpenRouter / DeepSeek / Anthropic do not expose a direct WAV transcription endpoint;
+            // use the user's configured Google Gemini key (with audio-capable Flash STT selection) or OpenAI Whisper.
+            var sttModel = _configuredModels
+                .Where(m => !m.Secret.IsDisposed && m.Provider is AiProviderKind.GoogleGemini or AiProviderKind.OpenAI)
+                .OrderByDescending(m => m.Provider == AiProviderKind.GoogleGemini &&
+                                        m.ModelId.Contains("flash", StringComparison.OrdinalIgnoreCase) &&
+                                        !m.ModelId.Contains("computer-use", StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(m => m.Provider == AiProviderKind.OpenAI)
+                .FirstOrDefault();
+
+            if (sttModel is not null)
+            {
+                return sttModel.Provider == AiProviderKind.GoogleGemini
+                    ? await TranscribeWithGeminiFallbackAsync(sttModel.Secret, sttModel.ModelId)
+                    : await _multiProvider.TranscribeAudioOpenAiAsync(sttModel.Secret, wav, CancellationToken.None);
+            }
+
+            AddStatusCard("ГОЛОС", "Текущий провайдер не поддерживает прямое распознавание WAV. Добавьте в ⚙ также ключ Google Gemini или OpenAI для голосового ввода.", "#F59E0B", "#21190C", "#78350F", "🎙");
+            return null;
+        }
+        finally
+        {
+            _pendingSttWavBuffer = null;
+        }
     }
 
     private void OnPromptTextChanged(object sender, TextChangedEventArgs e)
