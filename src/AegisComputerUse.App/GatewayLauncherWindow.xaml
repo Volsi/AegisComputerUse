@@ -12,8 +12,8 @@
         Background="Transparent"
         ResizeMode="NoResize"
         Loaded="OnWindowLoaded">
-    <Border Background="#0E1118"
-            BorderBrush="#293244"
+    <Border Background="#09090B"
+            BorderBrush="#27272A"
             BorderThickness="1"
             CornerRadius="16"
             Padding="0">
@@ -30,24 +30,24 @@
 
             <!-- Draggable Top Bar -->
             <Border Grid.Row="0"
-                    Background="#131722"
-                    BorderBrush="#222938"
+                    Background="#101114"
+                    BorderBrush="#27272A"
                     BorderThickness="0,0,0,1"
                     CornerRadius="16,16,0,0"
                     Padding="18,13"
                     MouseLeftButtonDown="OnHeaderDragMouseDown">
                 <Grid>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Width="28" Height="28" CornerRadius="8" Background="#10253A" BorderBrush="#1E4B72" BorderThickness="1" Margin="0,0,10,0">
-                            <TextBlock Text="🛡" FontSize="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <Border Width="30" Height="30" CornerRadius="8" Background="#09090B" BorderBrush="#27272A" BorderThickness="1" Margin="0,0,10,0" ClipToBounds="True">
+                            <Image Source="pack://application:,,,/Assets/AegisLogo.png" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
                         </Border>
                         <StackPanel VerticalAlignment="Center">
                             <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="AEGIS GATEWAY" FontSize="14" FontWeight="Bold" Foreground="#F1F5F9"/>
-                                <TextBlock Text="•" FontSize="14" Foreground="#475569" Margin="6,0"/>
+                                <TextBlock Text="AEGIS GATEWAY" FontSize="14" FontWeight="Bold" Foreground="#FAFAFA"/>
+                                <TextBlock Text="•" FontSize="14" Foreground="#52525B" Margin="6,0"/>
                                 <TextBlock Text="Шлюз и VPN-сессия" FontSize="13" Foreground="#38BDF8" FontWeight="Medium"/>
                             </StackPanel>
-                            <TextBlock Text="Создайте защищённый туннель перед запуском Aegis Computer Use" FontSize="11" Foreground="#8B94A6"/>
+                            <TextBlock Text="Создайте защищённый туннель перед запуском Aegis Computer Use" FontSize="11" Foreground="#A1A1AA"/>
                         </StackPanel>
                     </StackPanel>
 
@@ -176,8 +176,8 @@
 
             <!-- Footer Actions -->
             <Border Grid.Row="2"
-                    Background="#131722"
-                    BorderBrush="#222938"
+                    Background="#101114"
+                    BorderBrush="#27272A"
                     BorderThickness="0,1,0,0"
                     CornerRadius="0,0,16,16"
                     Padding="18,13">

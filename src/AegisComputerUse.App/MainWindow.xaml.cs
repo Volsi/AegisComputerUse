@@ -109,8 +109,36 @@ public partial class MainWindow : Window
     private long _sessionCumulativeTokens;
     private FailedPromptRetryData? _lastFailedPrompt;
     private FailedPromptRetryData? _lastSubmittedPrompt;
+    private bool _isWakeWordListeningActive;
     private const int RetryPromptHotkeyId = 0xAE03;
     private const uint VkR = 0x52;
+
+    internal readonly record struct WakeWordParseResult(bool WakeWordDetected, bool IsStopCommand, string Remainder);
+
+    internal static WakeWordParseResult ParseWakeWordCommand(string? transcript)
+    {
+        if (string.IsNullOrWhiteSpace(transcript))
+            return new WakeWordParseResult(false, false, string.Empty);
+
+        string trimmed = transcript.Trim();
+
+        if (System.Text.RegularExpressions.Regex.IsMatch(
+                trimmed,
+                @"(?i)^(?:(?:аегис|аэгис|эгис|эгида|aegis|egis)[\s,.:!\-]*(?:стоп|хватит|пауза|выключи|отключи|stop|pause|sleep)|(?:стоп\s+прослушивание|выключи\s+прослушивание|хватит\s+слушать|stop\s+listening))\b"))
+        {
+            return new WakeWordParseResult(true, true, string.Empty);
+        }
+
+        var match = System.Text.RegularExpressions.Regex.Match(
+            trimmed,
+            @"(?i)\b(?:аегис|аэгис|эгис|эгида|aegis|egis)\b[\s,.:!\-]*");
+
+        if (!match.Success)
+            return new WakeWordParseResult(false, false, trimmed);
+
+        string remainder = trimmed[(match.Index + match.Length)..].Trim();
+        return new WakeWordParseResult(true, false, remainder);
+    }
 
     internal TimeSpan AgentRetryBaseDelayForTests { get; set; } = TimeSpan.FromMilliseconds(1200);
     internal IReadOnlyList<JsonNode> HistoryForTests => _history;
@@ -1540,9 +1568,11 @@ public partial class MainWindow : Window
 
     // ==================== Unified Model + Hover Power Submenu + Agent Params + Usage ====================
 
+    private bool IsUnlimitedStepsEnabled() => UnlimitedStepsCheck?.IsChecked == true;
+
     private int GetConfiguredMaxSteps() =>
         MaxStepsBox is not null && int.TryParse(MaxStepsBox.Text, out int parsed)
-            ? Math.Clamp(parsed, 1, 100)
+            ? Math.Clamp(parsed, 1, 1000)
             : 25;
 
     private void RefreshUnifiedSelectorUi()
@@ -1564,7 +1594,15 @@ public partial class MainWindow : Window
         }
 
         bool cuEnabled = EnableComputerUseCheck?.IsChecked == true;
+        bool unlimitedSteps = IsUnlimitedStepsEnabled();
         int steps = GetConfiguredMaxSteps();
+        string stepBadge = unlimitedSteps ? "∞" : $"{steps} ш.";
+
+        if (MaxStepsLimitContainer is not null)
+        {
+            MaxStepsLimitContainer.IsEnabled = !unlimitedSteps;
+            MaxStepsLimitContainer.Opacity = unlimitedSteps ? 0.42 : 1.0;
+        }
 
         if (UnifiedScopeBadge is not null)
         {
@@ -1574,14 +1612,14 @@ public partial class MainWindow : Window
             }
             else if (_selectedWindowHandle == IntPtr.Zero)
             {
-                UnifiedScopeBadge.Text = $"Экран • {steps} ш.";
+                UnifiedScopeBadge.Text = $"Экран • {stepBadge}";
             }
             else
             {
                 string shortTitle = _selectedWindowTitle.Length > 15
                     ? _selectedWindowTitle[..15] + "…"
                     : _selectedWindowTitle;
-                UnifiedScopeBadge.Text = $"{shortTitle} • {steps} ш.";
+                UnifiedScopeBadge.Text = $"{shortTitle} • {stepBadge}";
             }
         }
 
@@ -1714,6 +1752,28 @@ public partial class MainWindow : Window
         RefreshUnifiedSelectorUi();
     }
 
+    private void OnUnlimitedStepsToggleChanged(object sender, RoutedEventArgs e)
+    {
+        RefreshUnifiedSelectorUi();
+        SaveAppSettings();
+    }
+
+    private void OnAutoFallbackToggleChanged(object sender, RoutedEventArgs e)
+    {
+        SaveAppSettings();
+    }
+
+    private void OnWakeWordToggleChanged(object sender, RoutedEventArgs e)
+    {
+        bool wakeEnabled = WakeWordAegisCheck?.IsChecked == true;
+        if (_isLiveVoiceActive)
+        {
+            _isWakeWordListeningActive = !wakeEnabled;
+            UpdateLiveVoiceUi(isListening: true, isSpeaking: false);
+        }
+        SaveAppSettings();
+    }
+
     private void OnStepDecrementClick(object sender, RoutedEventArgs e)
     {
         int next = Math.Max(1, GetConfiguredMaxSteps() - 1);
@@ -1722,7 +1782,7 @@ public partial class MainWindow : Window
 
     private void OnStepIncrementClick(object sender, RoutedEventArgs e)
     {
-        int next = Math.Min(100, GetConfiguredMaxSteps() + 1);
+        int next = Math.Min(1000, GetConfiguredMaxSteps() + 1);
         MaxStepsBox.Text = next.ToString();
     }
 
@@ -1730,12 +1790,15 @@ public partial class MainWindow : Window
     {
         if (sender is Button { Tag: string raw } && int.TryParse(raw, out int val))
         {
-            MaxStepsBox.Text = Math.Clamp(val, 1, 100).ToString();
+            MaxStepsBox.Text = Math.Clamp(val, 1, 1000).ToString();
         }
     }
 
-    private void OnMaxStepsTextChanged(object sender, TextChangedEventArgs e) =>
+    private void OnMaxStepsTextChanged(object sender, TextChangedEventArgs e)
+    {
         RefreshUnifiedSelectorUi();
+        SaveAppSettings();
+    }
 
     private void OnPopupGoToAddModelClick(object sender, RoutedEventArgs e)
     {
@@ -2676,10 +2739,26 @@ public partial class MainWindow : Window
 
             try
             {
+                bool wakeWordEnabled = WakeWordAegisCheck?.IsChecked == true;
+                _isWakeWordListeningActive = !wakeWordEnabled;
                 _voiceCapture.ContinuousMode = true;
                 _voiceCapture.StartRecording();
                 UpdateLiveVoiceUi(isListening: true, isSpeaking: false);
-                AddStatusCard("LIVE ГОЛОС ВКЛЮЧЕН", "Режим непрерывного голосового управления активен. Говорите команды свободно (автопауза 1.2 с) — агент сам слушает и выполняет действия на экране. Для переключения: Alt+V или Ctrl+Alt+V.", "#10B981", "#092218", "#064E3B", "🎙");
+
+                if (wakeWordEnabled)
+                {
+                    AddStatusCard(
+                        "LIVE ГОЛОС • ОЖИДАНИЕ «АЕГИС»",
+                        "Микрофон в режиме ожидания ключевого слова. Скажите «Аегис» (или сразу «Аегис, ваша команда»), чтобы активировать непрерывное прослушивание. Для паузы скажите «Аегис стоп» или нажмите Alt+V.",
+                        "#38BDF8", "#0A1B2A", "#1E3A5F", "🎙");
+                }
+                else
+                {
+                    AddStatusCard(
+                        "LIVE ГОЛОС ВКЛЮЧЕН",
+                        "Режим непрерывного голосового управления активен. Говорите команды свободно (автопауза 1.2 с) — агент сам слушает и выполняет действия на экране. Для переключения: Alt+V или Ctrl+Alt+V.",
+                        "#10B981", "#092218", "#064E3B", "🎙");
+                }
             }
             catch (Exception ex)
             {
@@ -2701,6 +2780,7 @@ public partial class MainWindow : Window
             catch { }
 
             _voiceCapture.ContinuousMode = false;
+            _isWakeWordListeningActive = false;
             UpdateLiveVoiceUi(isListening: false, isSpeaking: false);
             AddStatusCard("LIVE ГОЛОС ПРИОСТАНОВЛЕН", "Режим непрерывного прослушивания отключен.", "#8B94A6", "#14171F", "#262C38", "⏸");
         }
@@ -2735,12 +2815,19 @@ public partial class MainWindow : Window
             LiveVoiceToggleBtn.Background = BrushFromHex("#2C220E");
             LiveVoiceToggleBtn.ToolTip = "Распознавание речи и выполнение команды агентом...";
         }
+        else if (WakeWordAegisCheck?.IsChecked == true && !_isWakeWordListeningActive)
+        {
+            LiveVoiceToggleBtn.Content = "🎙 Жду «Аегис»";
+            LiveVoiceToggleBtn.Foreground = BrushFromHex("#38BDF8");
+            LiveVoiceToggleBtn.Background = BrushFromHex("#0C2233");
+            LiveVoiceToggleBtn.ToolTip = "Скажите «Аегис» / «Aegis», чтобы включить непрерывное прослушивание команд (или Alt+V для отключения)";
+        }
         else
         {
             LiveVoiceToggleBtn.Content = "🟢 В эфире";
             LiveVoiceToggleBtn.Foreground = BrushFromHex("#10B981");
             LiveVoiceToggleBtn.Background = BrushFromHex("#063D2E");
-            LiveVoiceToggleBtn.ToolTip = "Live Голос активен (слушает микрофон). Нажмите или Alt+V для паузы";
+            LiveVoiceToggleBtn.ToolTip = "Live Голос активен (слушает команды). Скажите «Аегис стоп» для ожидания или Alt+V для паузы";
         }
     }
 
@@ -2770,9 +2857,54 @@ public partial class MainWindow : Window
                 string? transcript = await TranscribeWithConfiguredProviderAsync(wavData);
                 if (!string.IsNullOrWhiteSpace(transcript))
                 {
-                    PromptBox.Text = transcript;
-                    PromptBox.CaretIndex = PromptBox.Text.Length;
-                    await ExecutePromptAsync();
+                    bool wakeWordMode = WakeWordAegisCheck?.IsChecked == true;
+                    if (wakeWordMode)
+                    {
+                        var parsed = ParseWakeWordCommand(transcript);
+                        if (parsed.IsStopCommand)
+                        {
+                            _isWakeWordListeningActive = false;
+                            UpdateLiveVoiceUi(isListening: true, isSpeaking: false);
+                            AddStatusCard("LIVE ГОЛОС • ОЖИДАНИЕ", "Непрерывное прослушивание поставлено на паузу. Скажите «Аегис», чтобы снова активировать.", "#38BDF8", "#0A1B2A", "#1E3A5F", "⏸");
+                            return;
+                        }
+
+                        if (!_isWakeWordListeningActive)
+                        {
+                            if (!parsed.WakeWordDetected)
+                            {
+                                return;
+                            }
+
+                            _isWakeWordListeningActive = true;
+                            UpdateLiveVoiceUi(isListening: true, isSpeaking: false);
+                            AddStatusCard("AEGIS АКТИВИРОВАН", "Голосовая команда «Аегис» распознана — непрерывное прослушивание включено. Слушаю ваши команды!", "#10B981", "#092218", "#064E3B", "🟢");
+
+                            if (string.IsNullOrWhiteSpace(parsed.Remainder))
+                            {
+                                return;
+                            }
+
+                            PromptBox.Text = parsed.Remainder;
+                            PromptBox.CaretIndex = PromptBox.Text.Length;
+                            await ExecutePromptAsync();
+                            return;
+                        }
+
+                        string commandText = parsed.WakeWordDetected && !string.IsNullOrWhiteSpace(parsed.Remainder)
+                            ? parsed.Remainder
+                            : transcript.Trim();
+
+                        PromptBox.Text = commandText;
+                        PromptBox.CaretIndex = PromptBox.Text.Length;
+                        await ExecutePromptAsync();
+                    }
+                    else
+                    {
+                        PromptBox.Text = transcript;
+                        PromptBox.CaretIndex = PromptBox.Text.Length;
+                        await ExecutePromptAsync();
+                    }
                 }
             }
             catch (Exception ex)
@@ -2958,6 +3090,11 @@ public partial class MainWindow : Window
                 AutoSendVoiceCheck.IsChecked = asv;
             }
 
+            if (node["wakeWordAegis"] is JsonNode wakeNode && wakeNode.GetValue<bool>() is bool ww)
+            {
+                WakeWordAegisCheck.IsChecked = ww;
+            }
+
             if (node["liveVoice"] is JsonNode liveVoiceNode && liveVoiceNode.GetValue<bool>() is bool lv)
             {
                 LiveVoiceModeCheck.IsChecked = lv;
@@ -2969,10 +3106,16 @@ public partial class MainWindow : Window
                 RealTimeScreenWatchCheck.IsChecked = rts;
             }
 
-            if (node["stepsPerPrompt"] is JsonNode stepsNode && stepsNode.GetValue<int>() is int steps && steps >= 1 && steps <= 30)
+            if (node["unlimitedSteps"] is JsonNode unlimNode && unlimNode.GetValue<bool>() is bool unlim)
+            {
+                UnlimitedStepsCheck.IsChecked = unlim;
+            }
+
+            if (node["stepsPerPrompt"] is JsonNode stepsNode && stepsNode.GetValue<int>() is int steps && steps >= 1 && steps <= 1000)
             {
                 MaxStepsBox.Text = steps.ToString();
             }
+            RefreshUnifiedSelectorUi();
 
             if (node["excludeCapture"] is JsonNode excNode && excNode.GetValue<bool>() is bool exc)
             {
@@ -3015,7 +3158,7 @@ public partial class MainWindow : Window
             string? dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
-            int steps = int.TryParse(MaxStepsBox?.Text, out int s) && s >= 1 && s <= 30 ? s : 25;
+            int steps = int.TryParse(MaxStepsBox?.Text, out int s) && s >= 1 && s <= 1000 ? s : 25;
 
             var (_, showGatewayOnStartup) = GatewayLauncherWindow.LoadGatewaySettings();
 
@@ -3025,9 +3168,11 @@ public partial class MainWindow : Window
                 ["showGatewayOnStartup"] = showGatewayOnStartup,
                 ["autoFallback"] = AutoFallbackOnOverloadCheck?.IsChecked ?? false,
                 ["autoSendVoice"] = AutoSendVoiceCheck?.IsChecked ?? false,
+                ["wakeWordAegis"] = WakeWordAegisCheck?.IsChecked ?? true,
                 ["liveVoice"] = _isLiveVoiceActive,
                 ["realTimeScreen"] = RealTimeScreenWatchCheck?.IsChecked ?? true,
                 ["excludeCapture"] = ExcludeCaptureCheck?.IsChecked ?? false,
+                ["unlimitedSteps"] = UnlimitedStepsCheck?.IsChecked ?? true,
                 ["stepsPerPrompt"] = steps,
                 ["activeProvider"] = _activeModel?.Provider.ToString() ?? string.Empty,
                 ["activeModelId"] = _activeModel?.ModelId ?? string.Empty
@@ -3063,7 +3208,7 @@ public partial class MainWindow : Window
         }
     }
 
-    internal async Task ExecutePromptAsync(FailedPromptRetryData? retryData = null)
+    internal async Task ExecutePromptAsync(FailedPromptRetryData? retryData = null, bool allowAutoFailover = true)
     {
         if (_runCts is not null) return;
         CloseAllPopups();
@@ -3124,6 +3269,7 @@ public partial class MainWindow : Window
         var policy = new ActionSecurityPolicyOptions
         {
             MaxStepsPerRun = maxSteps,
+            UnlimitedSteps = IsUnlimitedStepsEnabled(),
             EnforceTargetWindowBounds = targetRect is not null,
             TargetWindowRect = targetRect,
             BlockSensitiveForegroundWindows = SensitiveWindowCheck.IsChecked == true,
@@ -3170,6 +3316,8 @@ public partial class MainWindow : Window
 
         int historyCountBeforeTurn = _history.Count;
         bool primarySucceeded = false;
+        ConfiguredModelEntry? pendingFailoverModel = null;
+        string? pendingFailoverReason = null;
 
         void RollbackFailedHistory()
         {
@@ -3205,11 +3353,22 @@ public partial class MainWindow : Window
         {
             RollbackFailedHistory();
             _lastFailedPrompt = new FailedPromptRetryData(prompt, attachmentsSnapshot, userThumbs);
-            AddStatusCard(
-                "КВОТА API ИСЧЕРПАНА (429)",
-                FormatRateLimitMessage(modelToRun.ModelId, ex),
-                "#F59E0B", "#21190C", "#78350F", "⏳",
-                BuildErrorActionBar(modelToRun, ex));
+            var failover = allowAutoFailover && AutoFallbackOnOverloadCheck?.IsChecked == true
+                ? GetFailoverCandidates(modelToRun).FirstOrDefault()
+                : null;
+            if (failover is not null)
+            {
+                pendingFailoverModel = failover;
+                pendingFailoverReason = $"Модель «{modelToRun.DisplayName}» исчерпала лимит (HTTP 429) → автоматически переключаюсь на «{failover.DisplayName}» ({AiProviderCatalog.GetProviderDisplayName(failover.Provider)}).";
+            }
+            else
+            {
+                AddStatusCard(
+                    "КВОТА API ИСЧЕРПАНА (429)",
+                    FormatRateLimitMessage(modelToRun.ModelId, ex),
+                    "#F59E0B", "#21190C", "#78350F", "⏳",
+                    BuildErrorActionBar(modelToRun, ex));
+            }
         }
         catch (GeminiApiException ex) when (ex.StatusCode is 401 or 403)
         {
@@ -3225,11 +3384,22 @@ public partial class MainWindow : Window
         {
             RollbackFailedHistory();
             _lastFailedPrompt = new FailedPromptRetryData(prompt, attachmentsSnapshot, userThumbs);
-            AddStatusCard(
-                $"СЕРВЕР ПЕРЕГРУЖЕН ({ex.StatusCode})",
-                FormatTransientOverloadMessage(modelToRun.ModelId, ex),
-                "#F59E0B", "#21190C", "#78350F", "⏳",
-                BuildErrorActionBar(modelToRun, ex));
+            var failover = allowAutoFailover && AutoFallbackOnOverloadCheck?.IsChecked == true
+                ? GetFailoverCandidates(modelToRun).FirstOrDefault()
+                : null;
+            if (failover is not null)
+            {
+                pendingFailoverModel = failover;
+                pendingFailoverReason = $"Модель «{modelToRun.DisplayName}» перегружена (HTTP {ex.StatusCode}) → автоматически переключаюсь на «{failover.DisplayName}» ({AiProviderCatalog.GetProviderDisplayName(failover.Provider)}).";
+            }
+            else
+            {
+                AddStatusCard(
+                    $"СЕРВЕР ПЕРЕГРУЖЕН ({ex.StatusCode})",
+                    FormatTransientOverloadMessage(modelToRun.ModelId, ex),
+                    "#F59E0B", "#21190C", "#78350F", "⏳",
+                    BuildErrorActionBar(modelToRun, ex));
+            }
         }
         catch (Exception ex)
         {
@@ -3249,6 +3419,17 @@ public partial class MainWindow : Window
             AgentRunningPill.Visibility = Visibility.Collapsed;
             RunButton.Visibility = Visibility.Visible;
             StopButton.Visibility = Visibility.Collapsed;
+        }
+
+        if (pendingFailoverModel is not null && _lastFailedPrompt is not null)
+        {
+            _activeModel = pendingFailoverModel;
+            RefreshConfiguredModelsUi();
+            RefreshUnifiedSelectorUi();
+            UpdateUsageUi();
+            SaveAppSettings();
+            AddStatusCard("АВТО-ПЕРЕКЛЮЧЕНИЕ МОДЕЛИ", pendingFailoverReason ?? "Переключение на резервную облачную модель.", "#38BDF8", "#0A1B2A", "#1E3A5F", "⚡");
+            await ExecutePromptAsync(_lastFailedPrompt, allowAutoFailover: false);
         }
     }
 
@@ -3303,6 +3484,20 @@ public partial class MainWindow : Window
         return added;
     }
 
+    private List<ConfiguredModelEntry> GetFailoverCandidates(ConfiguredModelEntry primary)
+    {
+        return _configuredModels
+            .Where(m => !m.Secret.IsDisposed &&
+                        !(m.Provider == primary.Provider && string.Equals(m.ModelId, primary.ModelId, StringComparison.OrdinalIgnoreCase)))
+            .OrderByDescending(m => m.Provider != primary.Provider)
+            .ThenByDescending(m => m.ModelId.Contains("flash-lite", StringComparison.OrdinalIgnoreCase) ||
+                                   m.ModelId.Contains("gpt-5", StringComparison.OrdinalIgnoreCase) ||
+                                   m.ModelId.Contains("sonnet", StringComparison.OrdinalIgnoreCase) ||
+                                   m.ModelId.Contains("deepseek-chat", StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(m => m.ModelId.Contains("flash", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+    }
+
     private bool TryResolveBackupTarget(
         ConfiguredModelEntry primary,
         out AiProviderKind provider,
@@ -3310,12 +3505,7 @@ public partial class MainWindow : Window
         out string displayName,
         out SealedSecret secret)
     {
-        var candidate = _configuredModels
-            .Where(m => !m.Secret.IsDisposed &&
-                        !(m.Provider == primary.Provider && string.Equals(m.ModelId, primary.ModelId, StringComparison.OrdinalIgnoreCase)))
-            .OrderByDescending(m => m.Provider == primary.Provider)
-            .ThenByDescending(m => m.ModelId.Contains("flash", StringComparison.OrdinalIgnoreCase))
-            .FirstOrDefault();
+        var candidate = GetFailoverCandidates(primary).FirstOrDefault();
 
         if (candidate is not null)
         {
@@ -3363,6 +3553,28 @@ public partial class MainWindow : Window
             await ExecutePromptAsync(retrySnapshot);
         };
         panel.Children.Add(retryBtn);
+
+        if (apiEx?.StatusCode is 429 or 500 or 502 or 503 or 504 or 529)
+        {
+            var failoverCandidates = GetFailoverCandidates(modelToRun).Take(3).ToList();
+            foreach (var candidate in failoverCandidates)
+            {
+                var target = candidate;
+                string provShort = AiProviderCatalog.GetProviderDisplayName(target.Provider);
+                var crossSwitchBtn = MakeActionButton($"⚡ Перейти на {target.DisplayName} ({provShort})");
+                crossSwitchBtn.Click += async (_, _) =>
+                {
+                    if (_runCts is not null || target.Secret.IsDisposed) return;
+                    _activeModel = target;
+                    RefreshConfiguredModelsUi();
+                    RefreshUnifiedSelectorUi();
+                    UpdateUsageUi();
+                    SaveAppSettings();
+                    await ExecutePromptAsync(retrySnapshot, allowAutoFailover: false);
+                };
+                panel.Children.Add(crossSwitchBtn);
+            }
+        }
 
         if (modelToRun.Provider == AiProviderKind.GoogleGemini &&
             !string.Equals(modelToRun.ModelId, "gemini-flash-lite-latest", StringComparison.OrdinalIgnoreCase) &&

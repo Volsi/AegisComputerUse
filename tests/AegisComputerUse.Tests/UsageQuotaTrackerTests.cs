@@ -116,4 +116,46 @@ public sealed class UsageQuotaTrackerTests
                 Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void ParseWakeWordCommand_RecognizesAegisVariantsAndStopCommands()
+    {
+        var wakeOnly = AegisComputerUse.App.MainWindow.ParseWakeWordCommand("Аегис");
+        Assert.True(wakeOnly.WakeWordDetected);
+        Assert.False(wakeOnly.IsStopCommand);
+        Assert.Equal(string.Empty, wakeOnly.Remainder);
+
+        var wakeWithCmd = AegisComputerUse.App.MainWindow.ParseWakeWordCommand("Аегис, открой браузер");
+        Assert.True(wakeWithCmd.WakeWordDetected);
+        Assert.False(wakeWithCmd.IsStopCommand);
+        Assert.Equal("открой браузер", wakeWithCmd.Remainder);
+
+        var englishWake = AegisComputerUse.App.MainWindow.ParseWakeWordCommand("Hey Aegis: take a screenshot");
+        Assert.True(englishWake.WakeWordDetected);
+        Assert.False(englishWake.IsStopCommand);
+        Assert.Equal("take a screenshot", englishWake.Remainder);
+
+        var stopCmd = AegisComputerUse.App.MainWindow.ParseWakeWordCommand("Аегис стоп");
+        Assert.True(stopCmd.WakeWordDetected);
+        Assert.True(stopCmd.IsStopCommand);
+
+        var noWake = AegisComputerUse.App.MainWindow.ParseWakeWordCommand("просто обычный разговор");
+        Assert.False(noWake.WakeWordDetected);
+        Assert.False(noWake.IsStopCommand);
+    }
+
+    [Fact]
+    public void ActionSecurityGuard_AllowsUnlimitedSteps_WhenUnlimitedStepsEnabled()
+    {
+        var guard = new AegisComputerUse.Core.Security.ActionSecurityGuard(
+            new AegisComputerUse.Core.Security.ActionSecurityPolicyOptions
+            {
+                MaxStepsPerRun = 5,
+                UnlimitedSteps = true
+            });
+
+        using var doc = System.Text.Json.JsonDocument.Parse("{\"x\": 500, \"y\": 500}");
+        var decision = guard.EvaluateAction("click_at", doc.RootElement, currentStepNumber: 250, screenWidth: 1920, screenHeight: 1080);
+        Assert.Equal(AegisComputerUse.Core.Security.ActionVerdict.Allow, decision.Verdict);
+    }
 }

@@ -19,6 +19,7 @@ public sealed record ActionPolicyDecision(
 public sealed class ActionSecurityPolicyOptions
 {
     public int MaxStepsPerRun { get; set; } = 25;
+    public bool UnlimitedSteps { get; set; }
     public int MinActionIntervalMs { get; set; } = 250;
     public bool EnforceTargetWindowBounds { get; set; }
     public Win32Interop.RECT? TargetWindowRect { get; set; }
@@ -103,9 +104,12 @@ public sealed partial class ActionSecurityGuard
         if (string.IsNullOrWhiteSpace(functionName))
             return new ActionPolicyDecision(ActionVerdict.Block, "Empty action name.", "unknown");
 
-        int maxSteps = Math.Clamp(_options.MaxStepsPerRun, 1, 100);
-        if (currentStepNumber > maxSteps)
-            return new ActionPolicyDecision(ActionVerdict.Block, $"Step budget exceeded ({maxSteps}).", functionName);
+        if (!_options.UnlimitedSteps && _options.MaxStepsPerRun > 0)
+        {
+            int maxSteps = Math.Clamp(_options.MaxStepsPerRun, 1, 1000);
+            if (currentStepNumber > maxSteps)
+                return new ActionPolicyDecision(ActionVerdict.Block, $"Step budget exceeded ({maxSteps}).", functionName);
+        }
 
         if (_options.BlockSensitiveForegroundWindows && IsSensitiveWindowTitle(foregroundWindowTitle))
         {

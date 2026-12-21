@@ -77,37 +77,29 @@
                             WindowChrome.IsHitTestVisibleInChrome="True"
                             Click="OnToggleSidebarClick"/>
 
-                    <!-- Custom Crisp Vector Shield Mark -->
-                    <Border Background="#121826"
-                            BorderBrush="#253247"
+                    <!-- Monochrome Nano Banana Aegis Brand Mark -->
+                    <Border Background="#09090B"
+                            BorderBrush="#27272A"
                             BorderThickness="1"
                             CornerRadius="7"
-                            Width="26"
-                            Height="26"
+                            Width="28"
+                            Height="28"
                             Margin="0,0,9,0"
-                            VerticalAlignment="Center">
-                        <Canvas Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center">
-                            <Path Data="M8,1.5 L13.5,3.7 L13.5,7.8 C13.3,11.2 11.1,13.5 8,14.7 C4.9,13.5 2.7,11.2 2.5,7.8 L2.5,3.7 Z"
-                                  Stroke="#38BDF8"
-                                  StrokeThickness="1.35"
-                                  Fill="#2438BDF8"/>
-                            <Path Data="M5.5,10.2 L8,5.2 L10.5,10.2"
-                                  Stroke="#ECEEF2"
-                                  StrokeThickness="1.4"
-                                  StrokeStartLineCap="Round"
-                                  StrokeEndLineCap="Round"
-                                  StrokeLineJoin="Round"/>
-                        </Canvas>
+                            VerticalAlignment="Center"
+                            ClipToBounds="True">
+                        <Image Source="pack://application:,,,/Assets/AegisLogo.png"
+                               Stretch="UniformToFill"
+                               RenderOptions.BitmapScalingMode="HighQuality"/>
                     </Border>
 
                     <TextBlock Text="AEGIS"
                                FontSize="13.5"
                                FontWeight="Bold"
-                               Foreground="#ECEEF2"
+                               Foreground="#FAFAFA"
                                VerticalAlignment="Center"/>
                     <TextBlock Text="/"
                                FontSize="13"
-                               Foreground="#3F495E"
+                               Foreground="#52525B"
                                Margin="7,0,7,0"
                                VerticalAlignment="Center"/>
                     <TextBlock Text="Computer Use"
@@ -202,7 +194,7 @@
         </Border>
 
         <!-- Work Area: Left Sidebar (Collapsible) + Main Chat Area -->
-        <Grid Grid.Row="1" Background="#0B0D12">
+        <Grid Grid.Row="1" Background="#09090B">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="SidebarColumn" Width="Auto"/>
                 <ColumnDefinition Width="*"/>
@@ -212,8 +204,8 @@
             <Border Grid.Column="0"
                     x:Name="SidebarBorder"
                     Width="260"
-                    Background="#0D1017"
-                    BorderBrush="#1A202C"
+                    Background="#101114"
+                    BorderBrush="#27272A"
                     BorderThickness="0,0,1,0"
                     ClipToBounds="True">
                 <Grid Width="260">
@@ -339,7 +331,7 @@
                     </ScrollViewer>
 
                     <!-- Bottom: Settings & Audit Report -->
-                    <Border Grid.Row="2" Background="#0A0C12" BorderBrush="#1A202C" BorderThickness="0,1,0,0" Padding="10,8">
+                    <Border Grid.Row="2" Background="#09090B" BorderBrush="#27272A" BorderThickness="0,1,0,0" Padding="10,8">
                         <StackPanel Orientation="Vertical">
                             <Button x:Name="SettingsGearBtn"
                                     Content="⚙  Настройки и модели"
@@ -361,7 +353,7 @@
             </Border>
 
             <!-- MAIN CHAT CANVAS + FLOATING COMPOSER -->
-            <Grid Grid.Column="1" Background="#0B0D12">
+            <Grid Grid.Column="1" Background="#09090B">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="Auto"/>
@@ -392,32 +384,24 @@
                                 VerticalAlignment="Center"
                                 HorizontalAlignment="Center"
                                 Margin="0,48,0,24">
-                        <Border Background="#11151F"
-                                BorderBrush="#232B3B"
-                                BorderThickness="1"
+                        <Border Background="#09090B"
+                                BorderBrush="#27272A"
+                                BorderThickness="1.2"
                                 CornerRadius="16"
-                                Width="56"
-                                Height="56"
+                                Width="68"
+                                Height="68"
                                 HorizontalAlignment="Center"
-                                Margin="0,0,0,16">
-                            <Canvas Width="30" Height="30" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <Path Data="M15,2.5 L25.5,6.8 L25.5,14.8 C25,21.5 21,26 15,28 C9,26 5,21.5 4.5,14.8 L4.5,6.8 Z"
-                                      Stroke="#38BDF8"
-                                      StrokeThickness="2"
-                                      Fill="#2238BDF8"/>
-                                <Path Data="M10.5,19 L15,10 L19.5,19"
-                                      Stroke="#ECEEF2"
-                                      StrokeThickness="2.2"
-                                      StrokeStartLineCap="Round"
-                                      StrokeEndLineCap="Round"
-                                      StrokeLineJoin="Round"/>
-                            </Canvas>
+                                Margin="0,0,0,16"
+                                ClipToBounds="True">
+                            <Image Source="pack://application:,,,/Assets/AegisLogo.png"
+                                   Stretch="UniformToFill"
+                                   RenderOptions.BitmapScalingMode="HighQuality"/>
                         </Border>
 
                         <TextBlock Text="Aegis Computer Use"
                                    FontSize="24"
                                    FontWeight="SemiBold"
-                                   Foreground="#F3F5F8"
+                                   Foreground="#FAFAFA"
                                    HorizontalAlignment="Center"
                                    Margin="0,0,0,6"/>
                         <TextBlock x:Name="EmptyHeroSubtitle"
@@ -800,20 +784,20 @@
                 <Border x:Name="AgentParamsPanel"
                         Visibility="Collapsed"
                         HorizontalAlignment="Left"
-                        Width="390"
-                        MaxHeight="470"
-                        Background="#151923"
-                        BorderBrush="#2C3446"
+                        Width="405"
+                        MaxHeight="520"
+                        Background="#101114"
+                        BorderBrush="#27272A"
                         BorderThickness="1"
                         CornerRadius="14"
                         Padding="14,12">
                     <Border.Effect>
                         <DropShadowEffect BlurRadius="26" ShadowDepth="6" Opacity="0.6" Color="#000000"/>
                     </Border.Effect>
-                    <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="444">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="494">
                         <StackPanel>
                             <Grid Margin="0,0,0,10">
-                                <TextBlock Text="Параметры агента и экрана" FontSize="13" FontWeight="SemiBold" Foreground="#ECEEF2" VerticalAlignment="Center"/>
+                                <TextBlock Text="Параметры агента и экрана" FontSize="13" FontWeight="SemiBold" Foreground="#FAFAFA" VerticalAlignment="Center"/>
                                 <Button Content="✕"
                                         HorizontalAlignment="Right"
                                         Width="24"
@@ -841,47 +825,59 @@
                                         Click="OnQuickChatModeClick"/>
                             </UniformGrid>
 
-                            <Border Background="#10141D" BorderBrush="#232A39" BorderThickness="1" CornerRadius="10" Padding="10,9" Margin="0,0,0,10">
+                            <Border Background="#18191E" BorderBrush="#27272A" BorderThickness="1" CornerRadius="10" Padding="10,9" Margin="0,0,0,10">
                                 <StackPanel>
-                                    <Grid Margin="0,0,0,7">
-                                        <TextBlock Text="Макс. шагов за промпт" FontSize="12" FontWeight="Medium" Foreground="#CBD5E1" VerticalAlignment="Center"/>
-                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                            <Button x:Name="StepDecrementBtn"
-                                                    Content="−"
-                                                    Width="28"
-                                                    Height="26"
-                                                    Padding="0"
-                                                    FontSize="14"
-                                                    FontWeight="Bold"
-                                                    Style="{StaticResource DarkButton}"
-                                                    Click="OnStepDecrementClick"/>
-                                            <TextBox x:Name="MaxStepsBox"
-                                                     Text="25"
-                                                     Width="50"
-                                                     Height="26"
-                                                     Margin="5,0"
-                                                     Padding="4,2"
-                                                     FontWeight="SemiBold"
-                                                     TextAlignment="Center"
-                                                     VerticalContentAlignment="Center"
-                                                     TextChanged="OnMaxStepsTextChanged"/>
-                                            <Button x:Name="StepIncrementBtn"
-                                                    Content="＋"
-                                                    Width="28"
-                                                    Height="26"
-                                                    Padding="0"
-                                                    FontSize="13"
-                                                    FontWeight="Bold"
-                                                    Style="{StaticResource DarkButton}"
-                                                    Click="OnStepIncrementClick"/>
-                                        </StackPanel>
-                                    </Grid>
-                                    <UniformGrid Columns="4">
-                                        <Button Content="5" Tag="5" Style="{StaticResource GhostPillButton}" FontSize="11" Padding="4,3" Margin="0,0,3,0" Click="OnStepPresetClick"/>
-                                        <Button Content="15" Tag="15" Style="{StaticResource GhostPillButton}" FontSize="11" Padding="4,3" Margin="2,0,2,0" Click="OnStepPresetClick"/>
-                                        <Button Content="25" Tag="25" Style="{StaticResource GhostPillButton}" FontSize="11" Padding="4,3" Margin="2,0,2,0" Click="OnStepPresetClick"/>
-                                        <Button Content="50" Tag="50" Style="{StaticResource GhostPillButton}" FontSize="11" Padding="4,3" Margin="3,0,0,0" Click="OnStepPresetClick"/>
-                                    </UniformGrid>
+                                    <CheckBox x:Name="UnlimitedStepsCheck"
+                                              Content="∞ Без ограничений шагов за промпт"
+                                              ToolTip="Агент выполняет столько шагов, сколько нужно для полного завершения задачи (остановка в любой момент: Стоп или Ctrl+Shift+F12)"
+                                              FontSize="12"
+                                              FontWeight="SemiBold"
+                                              Foreground="#38BDF8"
+                                              IsChecked="True"
+                                              Margin="0,0,0,8"
+                                              Checked="OnUnlimitedStepsToggleChanged"
+                                              Unchecked="OnUnlimitedStepsToggleChanged"/>
+                                    <StackPanel x:Name="MaxStepsLimitContainer">
+                                        <Grid Margin="0,0,0,7">
+                                            <TextBlock Text="Лимит шагов за промпт" FontSize="11.5" FontWeight="Medium" Foreground="#A1A1AA" VerticalAlignment="Center"/>
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                                <Button x:Name="StepDecrementBtn"
+                                                        Content="−"
+                                                        Width="28"
+                                                        Height="26"
+                                                        Padding="0"
+                                                        FontSize="14"
+                                                        FontWeight="Bold"
+                                                        Style="{StaticResource DarkButton}"
+                                                        Click="OnStepDecrementClick"/>
+                                                <TextBox x:Name="MaxStepsBox"
+                                                         Text="25"
+                                                         Width="50"
+                                                         Height="26"
+                                                         Margin="5,0"
+                                                         Padding="4,2"
+                                                         FontWeight="SemiBold"
+                                                         TextAlignment="Center"
+                                                         VerticalContentAlignment="Center"
+                                                         TextChanged="OnMaxStepsTextChanged"/>
+                                                <Button x:Name="StepIncrementBtn"
+                                                        Content="＋"
+                                                        Width="28"
+                                                        Height="26"
+                                                        Padding="0"
+                                                        FontSize="13"
+                                                        FontWeight="Bold"
+                                                        Style="{StaticResource DarkButton}"
+                                                        Click="OnStepIncrementClick"/>
+                                            </StackPanel>
+                                        </Grid>
+                                        <UniformGrid Columns="4">
+                                            <Button Content="15" Tag="15" Style="{StaticResource GhostPillButton}" FontSize="11" Padding="4,3" Margin="0,0,3,0" Click="OnStepPresetClick"/>
+                                            <Button Content="25" Tag="25" Style="{StaticResource GhostPillButton}" FontSize="11" Padding="4,3" Margin="2,0,2,0" Click="OnStepPresetClick"/>
+                                            <Button Content="50" Tag="50" Style="{StaticResource GhostPillButton}" FontSize="11" Padding="4,3" Margin="2,0,2,0" Click="OnStepPresetClick"/>
+                                            <Button Content="100" Tag="100" Style="{StaticResource GhostPillButton}" FontSize="11" Padding="4,3" Margin="3,0,0,0" Click="OnStepPresetClick"/>
+                                        </UniformGrid>
+                                    </StackPanel>
                                 </StackPanel>
                             </Border>
 
@@ -911,11 +907,13 @@
                                       IsChecked="False"
                                       Margin="2,0,2,7"/>
                             <CheckBox x:Name="AutoFallbackOnOverloadCheck"
-                                      Content="Авто-резерв при перегрузке (HTTP 503 → запасная настроенная модель)"
-                                      ToolTip="При пике спроса (HTTP 503) автоматически выполнить запрос через другую ранее добавленную вами модель. По умолчанию выключено."
+                                      Content="Авто-переход на резервную модель при лимите / сбое (429 / 503)"
+                                      ToolTip="Если текущая модель исчерпала лимит (429) или перегружена (503), автоматически переключиться на другую добавленную облачную модель (ChatGPT, Claude, DeepSeek или запасной Gemini). По умолчанию выключено."
                                       FontSize="12"
                                       IsChecked="False"
-                                      Margin="2,0,2,7"/>
+                                      Margin="2,0,2,7"
+                                      Checked="OnAutoFallbackToggleChanged"
+                                      Unchecked="OnAutoFallbackToggleChanged"/>
                             <CheckBox x:Name="LiveVoiceModeCheck"
                                       Content="Непрерывный Live Голос в реальном времени (Alt+V)"
                                       ToolTip="Слушать речь непрерывно и выполнять команды без нажатия кнопок мыши"
@@ -924,6 +922,15 @@
                                       Margin="2,0,2,7"
                                       Checked="OnLiveVoiceCheckChanged"
                                       Unchecked="OnLiveVoiceCheckChanged"/>
+                            <CheckBox x:Name="WakeWordAegisCheck"
+                                      Content="Активация голоса по команде «Аегис» / «Aegis»"
+                                      ToolTip="В режиме Live Голос микрофон ждёт слово «Аегис» / «Aegis», после чего активирует непрерывное прослушивание команд. Скажите «Аегис стоп» для возврата в режим ожидания."
+                                      FontSize="12"
+                                      Foreground="#38BDF8"
+                                      IsChecked="True"
+                                      Margin="18,0,2,7"
+                                      Checked="OnWakeWordToggleChanged"
+                                      Unchecked="OnWakeWordToggleChanged"/>
                             <CheckBox x:Name="RealTimeScreenWatchCheck"
                                       Content="Анализировать в реальном времени только экран"
                                       ToolTip="Агент фокусируется строго на видимом содержимом экрана в реальном времени"
