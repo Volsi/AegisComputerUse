@@ -1669,7 +1669,7 @@ public sealed partial class MultiProviderTransport : IDisposable
         {
             ["model"] = safeModel,
             ["messages"] = messages,
-            ["max_tokens"] = 8192
+            ["max_tokens"] = 4096
         };
 
         var tools = new JsonArray();
@@ -1692,9 +1692,10 @@ public sealed partial class MultiProviderTransport : IDisposable
         {
             return await PostOpenRouterJsonAsync(apiKey, endpoint, payload, ct).ConfigureAwait(false);
         }
-        catch (GeminiApiException ex) when (ex.StatusCode is 400 or 404 && payload.ContainsKey("tools"))
+        catch (GeminiApiException ex) when (ex.StatusCode is 400 or 404 or 500 or 502 or 503 && payload.ContainsKey("tools"))
         {
-            // Some OpenRouter :free endpoints do not support function-calling tools; retry cleanly without tools
+            // Many OpenRouter :free endpoints return 400/503 when given complex tool schemas + screenshots;
+            // retry cleanly without tools so the model still answers immediately.
             payload.Remove("tools");
             return await PostOpenRouterJsonAsync(apiKey, endpoint, payload, ct).ConfigureAwait(false);
         }

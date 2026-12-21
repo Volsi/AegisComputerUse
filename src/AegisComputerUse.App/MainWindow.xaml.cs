@@ -2688,12 +2688,11 @@ public partial class MainWindow : Window
 
         AddCandidate(_workingGeminiSttModelId);
         AddCandidate(preferredModelId);
-        AddCandidate("gemini-2.5-flash");
-        AddCandidate("gemini-2.5-flash-lite");
-        AddCandidate("gemini-3.5-flash");
-        AddCandidate("gemini-3.6-flash");
-        AddCandidate("gemini-3.8-flash");
         AddCandidate("gemini-flash-latest");
+        AddCandidate("gemini-3.8-flash");
+        AddCandidate("gemini-3.6-flash");
+        AddCandidate("gemini-3.5-flash");
+        AddCandidate("gemini-flash-lite-latest");
 
         foreach (var entry in _configuredModels.Where(m => m.Provider == AiProviderKind.GoogleGemini && !m.Secret.IsDisposed))
         {

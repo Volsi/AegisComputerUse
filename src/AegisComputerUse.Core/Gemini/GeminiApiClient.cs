@@ -329,72 +329,39 @@ public sealed partial class GeminiApiClient : IDisposable
             return string.Empty;
 
         string safeModel = ValidateModelId(model);
-        JsonObject BuildPayload(bool includeThinking)
+        var payload = new JsonObject
         {
-            var genCfg = new JsonObject
+            ["contents"] = new JsonArray
             {
-                ["temperature"] = 0.0,
-                ["maxOutputTokens"] = 256
-            };
-            if (includeThinking)
-            {
-                genCfg["thinkingConfig"] = safeModel.Contains("flash", StringComparison.OrdinalIgnoreCase) &&
-                                           ComputerUseAgent.IsGemini25Model(safeModel)
-                    ? new JsonObject { ["thinkingBudget"] = 0 }
-                    : ComputerUseAgent.BuildThinkingConfig(safeModel, "LOW");
-            }
-
-            return new JsonObject
-            {
-                ["contents"] = new JsonArray
+                new JsonObject
                 {
-                    new JsonObject
+                    ["role"] = "user",
+                    ["parts"] = new JsonArray
                     {
-                        ["role"] = "user",
-                        ["parts"] = new JsonArray
+                        new JsonObject
                         {
-                            new JsonObject
+                            ["text"] = "Transcribe the spoken voice command verbatim in the original language (Russian, English, etc.). Return ONLY the transcribed text without quotes or explanations. If silent/unintelligible, return empty text."
+                        },
+                        new JsonObject
+                        {
+                            ["inlineData"] = new JsonObject
                             {
-                                ["text"] = "Transcribe the spoken voice command verbatim in the original language (Russian, English, etc.). Return ONLY the transcribed text without quotes or explanations. If silent/unintelligible, return empty text."
-                            },
-                            new JsonObject
-                            {
-                                ["inlineData"] = new JsonObject
-                                {
-                                    ["mimeType"] = "audio/wav",
-                                    ["data"] = Convert.ToBase64String(wavAudioBytes)
-                                }
+                                ["mimeType"] = "audio/wav",
+                                ["data"] = Convert.ToBase64String(wavAudioBytes)
                             }
                         }
                     }
-                },
-                ["generationConfig"] = genCfg
-            };
-        }
-
-        async Task<string> RunOnceAsync()
-        {
-            try
+                }
+            },
+            ["generationConfig"] = new JsonObject
             {
-                var resp = await GenerateContentAsync(apiKey, safeModel, BuildPayload(includeThinking: true), ct).ConfigureAwait(false);
-                return resp.Text.Trim();
+                ["temperature"] = 0.0,
+                ["maxOutputTokens"] = 256
             }
-            catch (GeminiApiException ex) when (ex.StatusCode == 400)
-            {
-                var resp = await GenerateContentAsync(apiKey, safeModel, BuildPayload(includeThinking: false), ct).ConfigureAwait(false);
-                return resp.Text.Trim();
-            }
-        }
+        };
 
-        try
-        {
-            return await RunOnceAsync().ConfigureAwait(false);
-        }
-        catch (GeminiApiException ex) when (ex.StatusCode is 500 or 502 or 503 or 504 or 529)
-        {
-            await Task.Delay(TransientRetryDelay, ct).ConfigureAwait(false);
-            return await RunOnceAsync().ConfigureAwait(false);
-        }
+        var resp = await GenerateContentAsync(apiKey, safeModel, payload, ct).ConfigureAwait(false);
+        return resp.Text.Trim();
     }
 
     public async Task<JsonObject> BuildUserPartForAttachmentAsync(
@@ -726,6 +693,16 @@ public sealed partial class GeminiApiException : Exception
                     !string.IsNullOrWhiteSpace(fullMsg))
                 {
                     string firstLine = fullMsg.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? fullMsg;
+                    if (errEl.TryGetProperty("metadata", out var metaEl) &&
+                        metaEl.ValueKind == JsonValueKind.Object &&
+                        metaEl.TryGetProperty("raw", out var rawEl) &&
+                        rawEl.GetString() is string rawMeta &&
+                        !string.IsNullOrWhiteSpace(rawMeta))
+                    {
+                        string rawLine = rawMeta.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? rawMeta;
+                        if (rawLine.Length > 180) rawLine = rawLine[..177] + "...";
+                        return $"{firstLine.Trim()} ({rawLine})";
+                    }
                     return firstLine.Trim();
                 }
             }
