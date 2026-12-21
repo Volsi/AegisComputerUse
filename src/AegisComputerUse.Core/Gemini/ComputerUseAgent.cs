@@ -352,6 +352,9 @@ public sealed class ComputerUseAgent
             return false;
 
         return IsGemini25Model(modelId) ||
+               modelId.Contains("flash-lite", StringComparison.OrdinalIgnoreCase) ||
+               modelId.Contains("gemini-3.5", StringComparison.OrdinalIgnoreCase) ||
+               modelId.Contains("gemini-3.6", StringComparison.OrdinalIgnoreCase) ||
                modelId.Contains("gemini-2.0", StringComparison.OrdinalIgnoreCase) ||
                modelId.Contains("gemini-1.5", StringComparison.OrdinalIgnoreCase) ||
                modelId.StartsWith("gemma", StringComparison.OrdinalIgnoreCase);
@@ -411,7 +414,8 @@ public sealed class ComputerUseAgent
                     JsonObject payload = BuildGenerateRequestPayload(history, options, mode, activeThinking, minimalCuFlags);
                     return await _client.GenerateContentAsync(apiKey, options.Model, payload, ct).ConfigureAwait(false);
                 }
-                catch (GeminiApiException ex) when (ex.StatusCode == 400 && activeThinking && IsThinkingConfigError(ex.Message))
+                catch (GeminiApiException ex) when ((ex.StatusCode == 400 && activeThinking && IsThinkingConfigError(ex.Message)) ||
+                                                    (ex.StatusCode == 500 && activeThinking))
                 {
                     activeThinking = false;
                     onThinkingDisabled();
@@ -424,10 +428,21 @@ public sealed class ComputerUseAgent
             {
                 return await TrySendModeAsync(currentMode, minimalCuFlags: false).ConfigureAwait(false);
             }
-            catch (GeminiApiException ex) when (ex.StatusCode == 400 && options.ToolMode == ComputerUseToolMode.Auto && currentMode == ComputerUseToolMode.Auto)
+            catch (GeminiApiException ex) when (ex.StatusCode is 400 or 500 && options.ToolMode == ComputerUseToolMode.Auto && currentMode == ComputerUseToolMode.Auto)
             {
                 bool useMinimalCu = ex.Message.Contains("enablePromptInjectionDetection", StringComparison.OrdinalIgnoreCase) ||
-                                    ex.Message.Contains("environment", StringComparison.OrdinalIgnoreCase);
+                                    ex.Message.Contains("environment", StringComparison.OrdinalIgnoreCase) ||
+                                    ex.StatusCode == 500;
+
+                // On HTTP 500 with native computerUse, jump straight to clean FunctionCallingFallback
+                if (ex.StatusCode == 500)
+                {
+                    activeThinking = false;
+                    onThinkingDisabled();
+                    var res500 = await TrySendModeAsync(ComputerUseToolMode.FunctionCallingFallback, minimalCuFlags: true).ConfigureAwait(false);
+                    onModeAdapted(ComputerUseToolMode.FunctionCallingFallback);
+                    return res500;
+                }
 
                 // Fallback 1: Native ComputerUse without combining custom functionDeclarations
                 try
@@ -436,7 +451,7 @@ public sealed class ComputerUseAgent
                     onModeAdapted(ComputerUseToolMode.NativeDesktop);
                     return res;
                 }
-                catch (GeminiApiException ex2) when (ex2.StatusCode == 400)
+                catch (GeminiApiException ex2) when (ex2.StatusCode is 400 or 500)
                 {
                     // Fallback 2: Universal explicit FunctionDeclarations for all desktop actions + create_file
                     var res = await TrySendModeAsync(ComputerUseToolMode.FunctionCallingFallback, minimalCuFlags: true).ConfigureAwait(false);
