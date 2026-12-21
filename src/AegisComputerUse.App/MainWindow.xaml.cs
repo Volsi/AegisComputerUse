@@ -757,7 +757,7 @@ public partial class MainWindow : Window
         }
 
         // Take top 16 distinct models so dropdown stays clean & fast
-        var modelsToConnect = discovered.Take(16).ToList();
+        var modelsToConnect = discovered.Take(40).ToList();
         ConfiguredModelEntry? preferredActive = null;
 
         foreach (var item in modelsToConnect)
@@ -1009,7 +1009,7 @@ public partial class MainWindow : Window
         if (discovered.Count == 0)
             discovered = AiProviderCatalog.GetModelsForProvider(AiProviderKind.GoogleGemini);
 
-        var modelsToConnect = discovered.Take(16).ToList();
+        var modelsToConnect = discovered.Take(40).ToList();
         ConfiguredModelEntry? preferred = null;
 
         foreach (var item in modelsToConnect)

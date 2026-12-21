@@ -44,12 +44,16 @@ public static class AiProviderCatalog
     {
         AiProviderKind.GoogleGemini =>
         [
+            new(AiProviderKind.GoogleGemini, "gemini-4-neon", "Gemini 4 Neon", 1_048_576, "Флагман Gemini 4 Neon"),
+            new(AiProviderKind.GoogleGemini, "gemini-4-helium", "Gemini 4 Helium", 1_048_576, "Gemini 4 Helium • быстрая и точная"),
+            new(AiProviderKind.GoogleGemini, "gemini-4-hydrogen", "Gemini 4 Hydrogen", 1_048_576, "Gemini 4 Hydrogen • глубокий анализ"),
+            new(AiProviderKind.GoogleGemini, "gemini-4-carbon", "Gemini 4 Carbon", 1_048_576, "Gemini 4 Carbon • код и агенты"),
+            new(AiProviderKind.GoogleGemini, "gemini-4-argon", "Gemini 4 Argon", 1_048_576, "Gemini 4 Argon"),
             new(AiProviderKind.GoogleGemini, "gemini-flash-lite-latest", "Gemini Flash-Lite", 1_048_576, "Рекомендуемая быстрая • квота активна"),
+            new(AiProviderKind.GoogleGemini, "gemini-3.8-flash", "Gemini 3.8 Flash", 1_048_576, "Gemini 3.8 Flash"),
             new(AiProviderKind.GoogleGemini, "gemini-3.6-flash", "Gemini 3.6 Flash", 1_048_576, "Сбалансированная • квота активна"),
             new(AiProviderKind.GoogleGemini, "gemini-3.5-flash", "Gemini 3.5 Flash", 1_048_576, "Высокое качество • квота активна"),
-            new(AiProviderKind.GoogleGemini, "gemini-3.8-flash", "Gemini 3.8 Flash", 1_048_576, "Лимит 20 запр/день на Free Tier"),
-            new(AiProviderKind.GoogleGemini, "gemini-2.5-computer-use-preview-10-2025", "Gemini 2.5 Computer Use", 131_072, "Превью управления экраном"),
-            new(AiProviderKind.GoogleGemini, "gemini-4-argon", "Gemini 4 Argon", 1_048_576, "Флагман 4.x • требует Billing (Free = 0)")
+            new(AiProviderKind.GoogleGemini, "gemini-2.5-computer-use-preview-10-2025", "Gemini 2.5 Computer Use", 131_072, "Превью управления экраном")
         ],
         AiProviderKind.OpenAI =>
         [

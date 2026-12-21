@@ -267,9 +267,16 @@ public sealed class GoogleOAuthService
             if (File.Exists(path)) return path;
         }
 
-        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
-        if (!string.IsNullOrWhiteSpace(pathEnv))
+        string[] pathVars =
+        [
+            Environment.GetEnvironmentVariable("PATH") ?? string.Empty,
+            Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User) ?? string.Empty,
+            Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.Machine) ?? string.Empty
+        ];
+
+        foreach (string pathEnv in pathVars)
         {
+            if (string.IsNullOrWhiteSpace(pathEnv)) continue;
             foreach (string dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
             {
                 try
@@ -302,15 +309,12 @@ public sealed class GoogleOAuthService
                 "Google Cloud CLI (gcloud) не установлен на этом ПК. Нажмите «⬇ Установить gcloud CLI» или установите через winget: winget install Google.CloudSDK");
         }
 
+        // Prioritize Application Default Credentials token (which supports Gemini generative-language scope!)
         string token = await RunGcloudAsync(gcloudExe, "auth application-default print-access-token", interactive: false, ct).ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(token))
-        {
-            token = await RunGcloudAsync(gcloudExe, "auth print-access-token", interactive: false, ct).ConfigureAwait(false);
-        }
 
         if (string.IsNullOrWhiteSpace(token) && interactiveLoginIfNeeded)
         {
-            // Launch official Google browser sign-in via gcloud ADC login (no custom OAuth Client ID needed!)
+            // Launch official Google browser sign-in via gcloud ADC login with explicit Gemini API scope!
             await RunGcloudAsync(
                 gcloudExe,
                 "auth application-default login --scopes=openid,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/userinfo.profile,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/generative-language.retriever",
@@ -318,10 +322,11 @@ public sealed class GoogleOAuthService
                 ct).ConfigureAwait(false);
 
             token = await RunGcloudAsync(gcloudExe, "auth application-default print-access-token", interactive: false, ct).ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(token))
-            {
-                token = await RunGcloudAsync(gcloudExe, "auth print-access-token", interactive: false, ct).ConfigureAwait(false);
-            }
+        }
+
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            token = await RunGcloudAsync(gcloudExe, "auth print-access-token", interactive: false, ct).ConfigureAwait(false);
         }
 
         if (string.IsNullOrWhiteSpace(token))
