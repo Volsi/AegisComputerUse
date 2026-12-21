@@ -825,6 +825,13 @@ public partial class MainWindow : Window
     {
         if (GoogleAccountStatusText is null || GoogleSignOutBtn is null) return;
 
+        if (InstallGcloudBtn is not null)
+        {
+            InstallGcloudBtn.Visibility = GoogleOAuthService.IsGcloudInstalled()
+                ? Visibility.Collapsed
+                : Visibility.Visible;
+        }
+
         if (_googleOAuthSession is not null)
         {
             string modeTag = _googleOAuthSession.IsFromGcloud ? "gcloud" : "OAuth 2.0";
@@ -923,10 +930,10 @@ public partial class MainWindow : Window
         SettingsAddSuccessText.Visibility = Visibility.Collapsed;
 
         GoogleGcloudSignInBtn.IsEnabled = false;
-        GoogleGcloudSignInBtn.Content = "⏳ Получение токена gcloud...";
+        GoogleGcloudSignInBtn.Content = "⏳ Вход через браузер (gcloud)...";
         try
         {
-            GoogleOAuthSession session = await _googleOAuth.SignInWithGcloudAsync(CancellationToken.None);
+            GoogleOAuthSession session = await _googleOAuth.SignInWithGcloudAsync(interactiveLoginIfNeeded: true, CancellationToken.None);
             _googleOAuthSession = session;
             UpdateGoogleAccountUi();
             await ConnectGoogleOAuthSessionModelsAsync(session);
@@ -938,8 +945,36 @@ public partial class MainWindow : Window
         }
         finally
         {
-            GoogleGcloudSignInBtn.Content = "☁ Войти через gcloud CLI";
+            GoogleGcloudSignInBtn.Content = "🔵 Войти через Google (gcloud)";
             GoogleGcloudSignInBtn.IsEnabled = true;
+        }
+    }
+
+    private void OnInstallGcloudClick(object sender, RoutedEventArgs e)
+    {
+        SettingsAddErrorText.Visibility = Visibility.Collapsed;
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = "/k winget install --id Google.CloudSDK -e --accept-source-agreements --accept-package-agreements",
+                UseShellExecute = true
+            };
+            System.Diagnostics.Process.Start(psi);
+            SettingsAddSuccessText.Text = "✓ Запущена установка официального Google Cloud CLI (winget). После завершения нажмите «🔵 Войти через Google (gcloud)».";
+            SettingsAddSuccessText.Visibility = Visibility.Visible;
+        }
+        catch
+        {
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://cloud.google.com/sdk/docs/install")
+                {
+                    UseShellExecute = true
+                });
+            }
+            catch { }
         }
     }
 

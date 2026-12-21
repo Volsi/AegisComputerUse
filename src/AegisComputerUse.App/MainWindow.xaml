@@ -1066,17 +1066,17 @@
                                         </Grid>
 
                                         <TextBlock x:Name="GoogleAccountDescText"
-                                                   Text="Войдите через браузер (OAuth 2.0 PKCE) или через Google Cloud CLI (gcloud), чтобы открыть доступ к моделям Gemini от имени вашего Google-аккаунта."
+                                                   Text="Войдите через официальный браузерный вход Google (gcloud CLI) без настройки Google Cloud Console — Aegis сам откроет окно входа через ваш шлюз и подключит модели Gemini."
                                                    FontSize="11.5"
                                                    Foreground="#94A3B8"
                                                    TextWrapping="Wrap"
                                                    Margin="0,0,0,10"/>
 
-                                        <!-- Collapsible OAuth Client ID Configuration -->
+                                        <!-- Collapsible OAuth Client ID Configuration (Optional) -->
                                         <StackPanel x:Name="GoogleOAuthConfigPanel" Visibility="Collapsed" Margin="0,0,0,10">
                                             <Grid Margin="0,0,0,4">
-                                                <TextBlock Text="Desktop OAuth Client ID (Google Cloud Console → Credentials → Desktop App):" FontSize="11" Foreground="#8B94A6" VerticalAlignment="Center"/>
-                                                <Button Content="↗ Создать в Cloud Console"
+                                                <TextBlock Text="Опционально — свой Desktop OAuth Client ID (Google Cloud Console):" FontSize="11" Foreground="#8B94A6" VerticalAlignment="Center"/>
+                                                <Button Content="↗ Cloud Console"
                                                         HorizontalAlignment="Right"
                                                         Style="{StaticResource GhostPillButton}"
                                                         Padding="6,2"
@@ -1089,26 +1089,34 @@
                                                      FontSize="11.5"
                                                      Margin="0,0,0,6"
                                                      ToolTip="Например: 1234567890-xxxx.apps.googleusercontent.com"/>
-                                            <TextBlock Text="Client Secret (опционально для Desktop OAuth):" FontSize="11" Foreground="#8B94A6" Margin="0,0,0,4"/>
-                                            <PasswordBox x:Name="GoogleOAuthClientSecretBox" Height="30"/>
+                                            <TextBlock Text="Client Secret (опционально):" FontSize="11" Foreground="#8B94A6" Margin="0,0,0,4"/>
+                                            <PasswordBox x:Name="GoogleOAuthClientSecretBox" Height="30" Margin="0,0,0,6"/>
+                                            <Button x:Name="GoogleOAuthSignInBtn"
+                                                    Content="🔐 Войти по своему Client ID (PKCE)"
+                                                    Style="{StaticResource DarkButton}"
+                                                    Padding="10,6"
+                                                    FontSize="11.5"
+                                                    HorizontalAlignment="Left"
+                                                    Click="OnGoogleOAuthSignInClick"/>
                                         </StackPanel>
 
                                         <WrapPanel>
-                                            <Button x:Name="GoogleOAuthSignInBtn"
-                                                    Content="🔵 Войти через Google (браузер)"
+                                            <Button x:Name="GoogleGcloudSignInBtn"
+                                                    Content="🔵 Войти через Google (gcloud)"
                                                     Style="{StaticResource PrimaryButton}"
-                                                    Padding="12,7"
+                                                    Padding="13,7"
                                                     FontSize="12"
                                                     Margin="0,0,8,6"
-                                                    Click="OnGoogleOAuthSignInClick"/>
-                                            <Button x:Name="GoogleGcloudSignInBtn"
-                                                    Content="☁ Войти через gcloud CLI"
+                                                    ToolTip="Открыть официальный вход Google в браузере через gcloud CLI (без Client ID)"
+                                                    Click="OnGoogleGcloudSignInClick"/>
+                                            <Button x:Name="InstallGcloudBtn"
+                                                    Content="⬇ Установить gcloud CLI"
                                                     Style="{StaticResource DarkButton}"
                                                     Padding="11,7"
                                                     FontSize="12"
                                                     Margin="0,0,8,6"
-                                                    ToolTip="Использовать активную сессию Google Cloud CLI (gcloud auth application-default login)"
-                                                    Click="OnGoogleGcloudSignInClick"/>
+                                                    ToolTip="Установить официальный Google Cloud CLI (Google.CloudSDK)"
+                                                    Click="OnInstallGcloudClick"/>
                                             <Button Content="🔑 Google AI Studio"
                                                     Style="{StaticResource GhostPillButton}"
                                                     Padding="10,7"

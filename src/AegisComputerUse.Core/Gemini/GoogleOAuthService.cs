@@ -209,7 +209,7 @@ public sealed class GoogleOAuthService
     {
         if (existing.IsFromGcloud)
         {
-            return await SignInWithGcloudAsync(ct).ConfigureAwait(false);
+            return await SignInWithGcloudAsync(interactiveLoginIfNeeded: false, ct).ConfigureAwait(false);
         }
 
         if (string.IsNullOrWhiteSpace(existing.RefreshToken) || string.IsNullOrWhiteSpace(existing.ClientId))
@@ -252,21 +252,82 @@ public sealed class GoogleOAuthService
         return updated;
     }
 
+    public static string? FindGcloudExecutable()
+    {
+        string[] candidates =
+        [
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Google", "Cloud SDK", "google-cloud-sdk", "bin", "gcloud.cmd"),
+            @"C:\Program Files (x86)\Google\Cloud SDK\google-cloud-sdk\bin\gcloud.cmd",
+            @"C:\Program Files\Google\Cloud SDK\google-cloud-sdk\bin\gcloud.cmd"
+        ];
+
+        foreach (string path in candidates)
+        {
+            if (File.Exists(path)) return path;
+        }
+
+        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (!string.IsNullOrWhiteSpace(pathEnv))
+        {
+            foreach (string dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                try
+                {
+                    string cmd = Path.Combine(dir.Trim(), "gcloud.cmd");
+                    if (File.Exists(cmd)) return cmd;
+                    string exe = Path.Combine(dir.Trim(), "gcloud.exe");
+                    if (File.Exists(exe)) return exe;
+                }
+                catch { }
+            }
+        }
+
+        return null;
+    }
+
+    public static bool IsGcloudInstalled() => FindGcloudExecutable() is not null;
+
     /// <summary>
     /// Obtains an OAuth Bearer token via locally installed Google Cloud CLI (gcloud auth).
+    /// If no active session exists and <paramref name="interactiveLoginIfNeeded"/> is true,
+    /// automatically opens Google Sign-In in the system browser via <c>gcloud auth application-default login</c>.
     /// </summary>
-    public async Task<GoogleOAuthSession> SignInWithGcloudAsync(CancellationToken ct = default)
+    public async Task<GoogleOAuthSession> SignInWithGcloudAsync(bool interactiveLoginIfNeeded = true, CancellationToken ct = default)
     {
-        string token = await RunGcloudAsync("auth application-default print-access-token", ct).ConfigureAwait(false);
+        string? gcloudExe = FindGcloudExecutable();
+        if (gcloudExe is null)
+        {
+            throw new InvalidOperationException(
+                "Google Cloud CLI (gcloud) не установлен на этом ПК. Нажмите «⬇ Установить gcloud CLI» или установите через winget: winget install Google.CloudSDK");
+        }
+
+        string token = await RunGcloudAsync(gcloudExe, "auth application-default print-access-token", interactive: false, ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(token))
         {
-            token = await RunGcloudAsync("auth print-access-token", ct).ConfigureAwait(false);
+            token = await RunGcloudAsync(gcloudExe, "auth print-access-token", interactive: false, ct).ConfigureAwait(false);
+        }
+
+        if (string.IsNullOrWhiteSpace(token) && interactiveLoginIfNeeded)
+        {
+            // Launch official Google browser sign-in via gcloud ADC login (no custom OAuth Client ID needed!)
+            await RunGcloudAsync(
+                gcloudExe,
+                "auth application-default login --scopes=openid,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/userinfo.profile,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/generative-language.retriever",
+                interactive: true,
+                ct).ConfigureAwait(false);
+
+            token = await RunGcloudAsync(gcloudExe, "auth application-default print-access-token", interactive: false, ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(token))
+            {
+                token = await RunGcloudAsync(gcloudExe, "auth print-access-token", interactive: false, ct).ConfigureAwait(false);
+            }
         }
 
         if (string.IsNullOrWhiteSpace(token))
         {
             throw new InvalidOperationException(
-                "Не удалось получить токен из gcloud CLI. Убедитесь, что выполнен вход: gcloud auth application-default login");
+                "Вход через gcloud не завершён или отменён. Попробуйте ещё раз и завершите авторизацию в открывшемся окне браузера.");
         }
 
         string email = "Google Account (gcloud)";
@@ -391,21 +452,44 @@ public sealed class GoogleOAuthService
         return (email, name);
     }
 
-    private static async Task<string> RunGcloudAsync(string arguments, CancellationToken ct)
+    private static async Task<string> RunGcloudAsync(string gcloudExe, string arguments, bool interactive, CancellationToken ct)
     {
         try
         {
             var psi = new ProcessStartInfo
             {
                 FileName = "cmd.exe",
-                Arguments = $"/c gcloud {arguments}",
+                Arguments = $"/c \"\"{gcloudExe}\" {arguments}\"",
                 UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
+                RedirectStandardOutput = !interactive,
+                RedirectStandardError = !interactive,
+                CreateNoWindow = !interactive
             };
+
+            // Pass configured VPN/Gateway proxy to gcloud so browser auth & token exchange work behind Happ/Clash/Bridge
+            Uri? proxyUri = GeminiApiClient.ParseProxyUri(GeminiApiClient.GlobalProxyUrl);
+            if (proxyUri is not null)
+            {
+                string proxyStr = proxyUri.ToString();
+                psi.Environment["HTTPS_PROXY"] = proxyStr;
+                psi.Environment["HTTP_PROXY"] = proxyStr;
+                psi.Environment["https_proxy"] = proxyStr;
+                psi.Environment["http_proxy"] = proxyStr;
+                psi.Environment["CLOUDSDK_PROXY_TYPE"] = proxyUri.Scheme.StartsWith("socks", StringComparison.OrdinalIgnoreCase) ? "socks5" : "http";
+                psi.Environment["CLOUDSDK_PROXY_ADDRESS"] = proxyUri.Host;
+                psi.Environment["CLOUDSDK_PROXY_PORT"] = proxyUri.Port.ToString();
+            }
+
             using var proc = Process.Start(psi);
             if (proc is null) return string.Empty;
+
+            if (interactive)
+            {
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeoutCts.CancelAfter(TimeSpan.FromMinutes(3));
+                await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+                return string.Empty;
+            }
 
             string output = await proc.StandardOutput.ReadToEndAsync(ct).ConfigureAwait(false);
             await proc.WaitForExitAsync(ct).ConfigureAwait(false);
