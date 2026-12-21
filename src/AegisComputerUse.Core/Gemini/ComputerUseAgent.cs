@@ -248,12 +248,30 @@ public sealed class ComputerUseAgent
                     break;
                 }
 
-                responseParts.Add(BuildFunctionResponseNode(call.Name, actionOutcome, safetyAck, lastFrame, call.CallId));
+                bool useSiblingScreenshot = activeMode == ComputerUseToolMode.FunctionCallingFallback;
+                responseParts.Add(BuildFunctionResponseNode(
+                    call.Name,
+                    actionOutcome,
+                    safetyAck,
+                    useSiblingScreenshot ? null : lastFrame,
+                    call.CallId));
+
+                if (useSiblingScreenshot)
+                {
+                    responseParts.Add(new JsonObject
+                    {
+                        ["inlineData"] = new JsonObject
+                        {
+                            ["mimeType"] = lastFrame.MimeType,
+                            ["data"] = Convert.ToBase64String(lastFrame.ImageBytes)
+                        }
+                    });
+                }
             }
 
             conversationHistory.Add(new JsonObject
             {
-                ["role"] = "function",
+                ["role"] = activeMode == ComputerUseToolMode.FunctionCallingFallback ? "user" : "function",
                 ["parts"] = responseParts
             });
 
