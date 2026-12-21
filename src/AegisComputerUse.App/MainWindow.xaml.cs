@@ -2710,7 +2710,7 @@ public partial class MainWindow : Window
                 _workingGeminiSttModelId = sttId;
                 return result;
             }
-            catch (GeminiApiException ex) when (ex.StatusCode is 400 or 404 or 429)
+            catch (GeminiApiException ex) when (ex.StatusCode is 400 or 404 or 429 or 500 or 502 or 503 or 504 or 529)
             {
                 lastErr = ex;
                 if (string.Equals(_workingGeminiSttModelId, sttId, StringComparison.OrdinalIgnoreCase))
@@ -3659,7 +3659,7 @@ public partial class MainWindow : Window
     internal static string FormatTransientOverloadMessage(string modelId, GeminiApiException ex)
     {
         string shortMsg = LogRedactor.Redact(ex.ExtractShortMessage());
-        return $"Серверы Google для «{modelId}» сейчас испытывают высокую нагрузку (HTTP {ex.StatusCode} — пик спроса).\n" +
+        return $"Серверы провайдера для «{modelId}» сейчас испытывают высокую нагрузку (HTTP {ex.StatusCode} — пик спроса).\n" +
                $"• Ответ API: {shortMsg}\n\n" +
                "💡 Это временный сбой на стороне серверов Google (ваш API-ключ действителен и работает):\n" +
                "1. Нажмите «🔄 Повторить запрос» — система выполнит повторные попытки с экспоненциальной задержкой.\n" +
