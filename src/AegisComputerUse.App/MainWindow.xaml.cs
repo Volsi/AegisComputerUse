@@ -3626,7 +3626,7 @@ public partial class MainWindow : Window
     }
 
     private static SealedSecret CreateTransientSealedSecretWithoutClearing(PasswordBox box) =>
-        UseSecureStringCharsResult(box.SecurePassword, chars => SealedSecret.Create(chars.Trim().Trim('"', '\'')));
+        UseSecureStringCharsResult(box.SecurePassword, chars => SealedSecret.Create(chars.Trim().Trim("\"'".AsSpan())));
 
     private static void UseSecureStringChars(SecureString sec, Action<ReadOnlySpan<char>> action)
     {
