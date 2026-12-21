@@ -216,8 +216,8 @@ public sealed class MultiModelVault
                         throw new CryptographicException("Invalid AI provider identifier in vault.");
 
                     string entryId = ReadUtf8String(br, 128);
-                    string modelId = GeminiApiClient.ValidateModelId(ReadUtf8String(br, 128));
-                    string displayName = ReadUtf8String(br, 128);
+                    string modelId = MultiProviderTransport.ValidateProviderModelId(provider, ReadUtf8String(br, 160));
+                    string displayName = ReadUtf8String(br, 160);
                     string thinking = ReadUtf8String(br, 32);
 
                     int secretByteLen = br.ReadInt32();

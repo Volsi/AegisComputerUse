@@ -1160,21 +1160,22 @@
 
                                         <!-- Step 1: Company -->
                                         <TextBlock Text="1. Компания (Провайдер)" FontSize="11.5" Foreground="#8B94A6" Margin="0,0,0,6"/>
-                                        <UniformGrid Columns="4" Margin="0,0,0,12">
-                                            <Button x:Name="ProviderGoogleBtn" Content="Google (Gemini)" Tag="GoogleGemini" Style="{StaticResource PrimaryButton}" Margin="0,0,4,0" Padding="6,7" FontSize="11.5" Click="OnSelectProviderClick"/>
-                                            <Button x:Name="ProviderOpenAiBtn" Content="OpenAI" Tag="OpenAI" Style="{StaticResource DarkButton}" Margin="2,0,2,0" Padding="6,7" FontSize="11.5" Click="OnSelectProviderClick"/>
-                                            <Button x:Name="ProviderAnthropicBtn" Content="Anthropic (Claude)" Tag="Anthropic" Style="{StaticResource DarkButton}" Margin="2,0,2,0" Padding="6,7" FontSize="11.5" Click="OnSelectProviderClick"/>
-                                            <Button x:Name="ProviderDeepSeekBtn" Content="DeepSeek" Tag="DeepSeek" Style="{StaticResource DarkButton}" Margin="4,0,0,0" Padding="6,7" FontSize="11.5" Click="OnSelectProviderClick"/>
+                                        <UniformGrid Columns="5" Margin="0,0,0,12">
+                                            <Button x:Name="ProviderGoogleBtn" Content="Google" Tag="GoogleGemini" Style="{StaticResource PrimaryButton}" Margin="0,0,3,0" Padding="5,7" FontSize="11" Click="OnSelectProviderClick"/>
+                                            <Button x:Name="ProviderOpenAiBtn" Content="OpenAI" Tag="OpenAI" Style="{StaticResource DarkButton}" Margin="2,0,2,0" Padding="5,7" FontSize="11" Click="OnSelectProviderClick"/>
+                                            <Button x:Name="ProviderAnthropicBtn" Content="Claude" Tag="Anthropic" Style="{StaticResource DarkButton}" Margin="2,0,2,0" Padding="5,7" FontSize="11" Click="OnSelectProviderClick"/>
+                                            <Button x:Name="ProviderDeepSeekBtn" Content="DeepSeek" Tag="DeepSeek" Style="{StaticResource DarkButton}" Margin="2,0,2,0" Padding="5,7" FontSize="11" Click="OnSelectProviderClick"/>
+                                            <Button x:Name="ProviderOpenRouterBtn" Content="OpenRouter" Tag="OpenRouter" Style="{StaticResource DarkButton}" Margin="3,0,0,0" Padding="5,7" FontSize="11" ToolTip="OpenRouter: бесплатные модели DeepSeek R1/V3 (:free), Llama, Qwen VL, GPT и Claude по одному ключу" Click="OnSelectProviderClick"/>
                                         </UniformGrid>
 
                                         <!-- Step 2: API Key Input First! -->
-                                        <TextBlock Text="2. API-ключ — вставьте ключ, чтобы открыть доступ ко всем моделям этого ключа" FontSize="11.5" Foreground="#8B94A6" Margin="0,2,0,6"/>
+                                        <TextBlock Text="2. API-ключ — вставьте ключ (AIza... / sk-or-... / sk-... / sk-ant-...), модели определятся сами" FontSize="11.5" Foreground="#8B94A6" Margin="0,2,0,6"/>
                                         <Grid Margin="0,0,0,10">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <PasswordBox x:Name="SettingsApiKeyBox" PasswordChanged="OnSettingsApiKeyChanged" ToolTip="Вставьте API-ключ (AIza... / sk-... / sk-ant-...) — провайдер определится автоматически"/>
+                                            <PasswordBox x:Name="SettingsApiKeyBox" PasswordChanged="OnSettingsApiKeyChanged" ToolTip="Вставьте API-ключ (AIza... / sk-or-v1-... / sk-... / sk-ant-...) — провайдер определится автоматически"/>
                                             <Button x:Name="LoadModelsFromKeyBtn"
                                                     Grid.Column="1"
                                                     Content="🔑 Подключить ключ и модели"

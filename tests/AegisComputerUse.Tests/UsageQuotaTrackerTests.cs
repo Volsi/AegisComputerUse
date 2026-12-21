@@ -158,4 +158,19 @@ public sealed class UsageQuotaTrackerTests
         var decision = guard.EvaluateAction("click_at", doc.RootElement, currentStepNumber: 250, screenWidth: 1920, screenHeight: 1080);
         Assert.Equal(AegisComputerUse.Core.Security.ActionVerdict.Allow, decision.Verdict);
     }
+
+    [Fact]
+    public void OpenRouter_ValidatesFreeModelIdsAndCatalog()
+    {
+        Assert.Equal("deepseek/deepseek-r1:free",
+            MultiProviderTransport.ValidateProviderModelId(AiProviderKind.OpenRouter, "deepseek/deepseek-r1:free"));
+        Assert.Equal("deepseek/deepseek-chat-v3-0324:free",
+            MultiProviderTransport.ValidateProviderModelId(AiProviderKind.OpenRouter, "deepseek/deepseek-chat-v3-0324:free"));
+        Assert.Throws<ArgumentException>(() =>
+            MultiProviderTransport.ValidateProviderModelId(AiProviderKind.OpenRouter, "../etc/passwd"));
+
+        var models = AiProviderCatalog.GetModelsForProvider(AiProviderKind.OpenRouter);
+        Assert.Contains(models, m => m.ModelId == "deepseek/deepseek-r1:free");
+        Assert.Equal("openrouter.ai", MultiProviderTransport.GetExpectedHost(AiProviderKind.OpenRouter));
+    }
 }

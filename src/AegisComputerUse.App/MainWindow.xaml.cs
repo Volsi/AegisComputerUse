@@ -478,6 +478,8 @@ public partial class MainWindow : Window
             ProviderAnthropicBtn.Style = (Style)FindResource(provider == AiProviderKind.Anthropic ? "PrimaryButton" : "DarkButton");
         if (ProviderDeepSeekBtn is not null)
             ProviderDeepSeekBtn.Style = (Style)FindResource(provider == AiProviderKind.DeepSeek ? "PrimaryButton" : "DarkButton");
+        if (ProviderOpenRouterBtn is not null)
+            ProviderOpenRouterBtn.Style = (Style)FindResource(provider == AiProviderKind.OpenRouter ? "PrimaryButton" : "DarkButton");
         if (clearDetected)
         {
             _detectedModels.Clear();
@@ -497,6 +499,8 @@ public partial class MainWindow : Window
             var span = chars.Trim();
             if (span.StartsWith("AIza", StringComparison.Ordinal))
                 return (AiProviderKind?)AiProviderKind.GoogleGemini;
+            if (span.StartsWith("sk-or-", StringComparison.OrdinalIgnoreCase))
+                return AiProviderKind.OpenRouter;
             if (span.StartsWith("sk-ant-", StringComparison.OrdinalIgnoreCase))
                 return AiProviderKind.Anthropic;
             if (span.StartsWith("sk-", StringComparison.OrdinalIgnoreCase))
@@ -1694,6 +1698,7 @@ public partial class MainWindow : Window
                 AiProviderKind.OpenAI => "OpenAI",
                 AiProviderKind.Anthropic => "Claude",
                 AiProviderKind.DeepSeek => "DeepSeek",
+            AiProviderKind.OpenRouter => "OpenRouter",
                 _ => entry.Provider.ToString()
             };
             _popupModelItems.Add(new ModelMenuItem(
@@ -2121,6 +2126,7 @@ public partial class MainWindow : Window
                 AiProviderKind.OpenAI => ("OpenAI", "#112E26", "#34D399"),
                 AiProviderKind.Anthropic => ("Claude", "#2F1F12", "#FBBF24"),
                 AiProviderKind.DeepSeek => ("DeepSeek", "#1E1B4B", "#818CF8"),
+            AiProviderKind.OpenRouter => ("OpenRouter", "#064E3B", "#34D399"),
                 _ => (snap.Provider.ToString(), "#1F2937", "#CBD5E1")
             };
 
@@ -3544,7 +3550,8 @@ public partial class MainWindow : Window
             .Where(m => !m.Secret.IsDisposed &&
                         !(m.Provider == primary.Provider && string.Equals(m.ModelId, primary.ModelId, StringComparison.OrdinalIgnoreCase)))
             .OrderByDescending(m => m.Provider != primary.Provider)
-            .ThenByDescending(m => m.ModelId.Contains("flash-lite", StringComparison.OrdinalIgnoreCase) ||
+            .ThenByDescending(m => m.ModelId.Contains(":free", StringComparison.OrdinalIgnoreCase) ||
+                                   m.ModelId.Contains("flash-lite", StringComparison.OrdinalIgnoreCase) ||
                                    m.ModelId.Contains("gpt-5", StringComparison.OrdinalIgnoreCase) ||
                                    m.ModelId.Contains("sonnet", StringComparison.OrdinalIgnoreCase) ||
                                    m.ModelId.Contains("deepseek-chat", StringComparison.OrdinalIgnoreCase))
