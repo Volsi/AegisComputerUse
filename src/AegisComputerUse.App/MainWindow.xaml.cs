@@ -109,36 +109,8 @@ public partial class MainWindow : Window
     private long _sessionCumulativeTokens;
     private FailedPromptRetryData? _lastFailedPrompt;
     private FailedPromptRetryData? _lastSubmittedPrompt;
-    private bool _isWakeWordListeningActive;
     private const int RetryPromptHotkeyId = 0xAE03;
     private const uint VkR = 0x52;
-
-    internal readonly record struct WakeWordParseResult(bool WakeWordDetected, bool IsStopCommand, string Remainder);
-
-    internal static WakeWordParseResult ParseWakeWordCommand(string? transcript)
-    {
-        if (string.IsNullOrWhiteSpace(transcript))
-            return new WakeWordParseResult(false, false, string.Empty);
-
-        string trimmed = transcript.Trim();
-
-        if (System.Text.RegularExpressions.Regex.IsMatch(
-                trimmed,
-                @"(?i)^(?:(?:аегис|аэгис|эгис|эгида|aegis|egis)[\s,.:!\-]*(?:стоп|хватит|пауза|выключи|отключи|stop|pause|sleep)|(?:стоп\s+прослушивание|выключи\s+прослушивание|хватит\s+слушать|stop\s+listening))\b"))
-        {
-            return new WakeWordParseResult(true, true, string.Empty);
-        }
-
-        var match = System.Text.RegularExpressions.Regex.Match(
-            trimmed,
-            @"(?i)\b(?:аегис|аэгис|эгис|эгида|aegis|egis)\b[\s,.:!\-]*");
-
-        if (!match.Success)
-            return new WakeWordParseResult(false, false, trimmed);
-
-        string remainder = trimmed[(match.Index + match.Length)..].Trim();
-        return new WakeWordParseResult(true, false, remainder);
-    }
 
     internal TimeSpan AgentRetryBaseDelayForTests { get; set; } = TimeSpan.FromMilliseconds(1200);
     internal IReadOnlyList<JsonNode> HistoryForTests => _history;
@@ -543,7 +515,9 @@ public partial class MainWindow : Window
         {
             AiProviderKind.OpenAI => "Точный ID модели (например: gpt-5.4)",
             AiProviderKind.Anthropic => "Точный ID модели (например: claude-opus-4-6)",
-            _ => "Точный ID модели (например: gemini-2.5-flash)"
+            AiProviderKind.DeepSeek => "Точный ID модели (например: deepseek-chat)",
+            AiProviderKind.OpenRouter => "Точный ID модели (например: deepseek/deepseek-r1:free)",
+            _ => "Точный ID модели (например: gemini-flash-lite-latest)"
         };
         SettingsVersionCombo.SelectedIndex = 0;
     }
@@ -555,7 +529,7 @@ public partial class MainWindow : Window
             return (catalogItem.ModelId, catalogItem.DisplayName);
         }
 
-        string safeId = GeminiApiClient.ValidateModelId(SettingsCustomVersionBox.Text);
+        string safeId = MultiProviderTransport.ValidateProviderModelId(_selectedSettingsProvider, SettingsCustomVersionBox.Text);
         return (safeId, safeId);
     }
 
@@ -1822,17 +1796,6 @@ public partial class MainWindow : Window
         SaveAppSettings();
     }
 
-    private void OnWakeWordToggleChanged(object sender, RoutedEventArgs e)
-    {
-        bool wakeEnabled = WakeWordAegisCheck?.IsChecked == true;
-        if (_isLiveVoiceActive)
-        {
-            _isWakeWordListeningActive = !wakeEnabled;
-            UpdateLiveVoiceUi(isListening: true, isSpeaking: false);
-        }
-        SaveAppSettings();
-    }
-
     private void OnStepDecrementClick(object sender, RoutedEventArgs e)
     {
         int next = Math.Max(1, GetConfiguredMaxSteps() - 1);
@@ -2799,26 +2762,13 @@ public partial class MainWindow : Window
 
             try
             {
-                bool wakeWordEnabled = WakeWordAegisCheck?.IsChecked == true;
-                _isWakeWordListeningActive = !wakeWordEnabled;
                 _voiceCapture.ContinuousMode = true;
                 _voiceCapture.StartRecording();
                 UpdateLiveVoiceUi(isListening: true, isSpeaking: false);
-
-                if (wakeWordEnabled)
-                {
-                    AddStatusCard(
-                        "LIVE ГОЛОС • ОЖИДАНИЕ «АЕГИС»",
-                        "Микрофон в режиме ожидания ключевого слова. Скажите «Аегис» (или сразу «Аегис, ваша команда»), чтобы активировать непрерывное прослушивание. Для паузы скажите «Аегис стоп» или нажмите Alt+V.",
-                        "#38BDF8", "#0A1B2A", "#1E3A5F", "🎙");
-                }
-                else
-                {
-                    AddStatusCard(
-                        "LIVE ГОЛОС ВКЛЮЧЕН",
-                        "Режим непрерывного голосового управления активен. Говорите команды свободно (автопауза 1.2 с) — агент сам слушает и выполняет действия на экране. Для переключения: Alt+V или Ctrl+Alt+V.",
-                        "#10B981", "#092218", "#064E3B", "🎙");
-                }
+                AddStatusCard(
+                    "LIVE ГОЛОС ВКЛЮЧЕН",
+                    "Режим непрерывного голосового управления активен. Говорите команды свободно (автопауза 1.2 с) — агент сам слушает и выполняет действия на экране. Для переключения: Alt+V или Ctrl+Alt+V.",
+                    "#10B981", "#092218", "#064E3B", "🎙");
             }
             catch (Exception ex)
             {
@@ -2840,7 +2790,6 @@ public partial class MainWindow : Window
             catch { }
 
             _voiceCapture.ContinuousMode = false;
-            _isWakeWordListeningActive = false;
             UpdateLiveVoiceUi(isListening: false, isSpeaking: false);
             AddStatusCard("LIVE ГОЛОС ПРИОСТАНОВЛЕН", "Режим непрерывного прослушивания отключен.", "#8B94A6", "#14171F", "#262C38", "⏸");
         }
@@ -2875,19 +2824,12 @@ public partial class MainWindow : Window
             LiveVoiceToggleBtn.Background = BrushFromHex("#2C220E");
             LiveVoiceToggleBtn.ToolTip = "Распознавание речи и выполнение команды агентом...";
         }
-        else if (WakeWordAegisCheck?.IsChecked == true && !_isWakeWordListeningActive)
-        {
-            LiveVoiceToggleBtn.Content = "🎙 Жду «Аегис»";
-            LiveVoiceToggleBtn.Foreground = BrushFromHex("#38BDF8");
-            LiveVoiceToggleBtn.Background = BrushFromHex("#0C2233");
-            LiveVoiceToggleBtn.ToolTip = "Скажите «Аегис» / «Aegis», чтобы включить непрерывное прослушивание команд (или Alt+V для отключения)";
-        }
         else
         {
             LiveVoiceToggleBtn.Content = "🟢 В эфире";
             LiveVoiceToggleBtn.Foreground = BrushFromHex("#10B981");
             LiveVoiceToggleBtn.Background = BrushFromHex("#063D2E");
-            LiveVoiceToggleBtn.ToolTip = "Live Голос активен (слушает команды). Скажите «Аегис стоп» для ожидания или Alt+V для паузы";
+            LiveVoiceToggleBtn.ToolTip = "Live Голос активен (слушает микрофон). Нажмите или Alt+V для паузы";
         }
     }
 
@@ -2917,54 +2859,9 @@ public partial class MainWindow : Window
                 string? transcript = await TranscribeWithConfiguredProviderAsync(wavData);
                 if (!string.IsNullOrWhiteSpace(transcript))
                 {
-                    bool wakeWordMode = WakeWordAegisCheck?.IsChecked == true;
-                    if (wakeWordMode)
-                    {
-                        var parsed = ParseWakeWordCommand(transcript);
-                        if (parsed.IsStopCommand)
-                        {
-                            _isWakeWordListeningActive = false;
-                            UpdateLiveVoiceUi(isListening: true, isSpeaking: false);
-                            AddStatusCard("LIVE ГОЛОС • ОЖИДАНИЕ", "Непрерывное прослушивание поставлено на паузу. Скажите «Аегис», чтобы снова активировать.", "#38BDF8", "#0A1B2A", "#1E3A5F", "⏸");
-                            return;
-                        }
-
-                        if (!_isWakeWordListeningActive)
-                        {
-                            if (!parsed.WakeWordDetected)
-                            {
-                                return;
-                            }
-
-                            _isWakeWordListeningActive = true;
-                            UpdateLiveVoiceUi(isListening: true, isSpeaking: false);
-                            AddStatusCard("AEGIS АКТИВИРОВАН", "Голосовая команда «Аегис» распознана — непрерывное прослушивание включено. Слушаю ваши команды!", "#10B981", "#092218", "#064E3B", "🟢");
-
-                            if (string.IsNullOrWhiteSpace(parsed.Remainder))
-                            {
-                                return;
-                            }
-
-                            PromptBox.Text = parsed.Remainder;
-                            PromptBox.CaretIndex = PromptBox.Text.Length;
-                            await ExecutePromptAsync();
-                            return;
-                        }
-
-                        string commandText = parsed.WakeWordDetected && !string.IsNullOrWhiteSpace(parsed.Remainder)
-                            ? parsed.Remainder
-                            : transcript.Trim();
-
-                        PromptBox.Text = commandText;
-                        PromptBox.CaretIndex = PromptBox.Text.Length;
-                        await ExecutePromptAsync();
-                    }
-                    else
-                    {
-                        PromptBox.Text = transcript;
-                        PromptBox.CaretIndex = PromptBox.Text.Length;
-                        await ExecutePromptAsync();
-                    }
+                    PromptBox.Text = transcript;
+                    PromptBox.CaretIndex = PromptBox.Text.Length;
+                    await ExecutePromptAsync();
                 }
             }
             catch (Exception ex)
@@ -3150,11 +3047,6 @@ public partial class MainWindow : Window
                 AutoSendVoiceCheck.IsChecked = asv;
             }
 
-            if (node["wakeWordAegis"] is JsonNode wakeNode && wakeNode.GetValue<bool>() is bool ww)
-            {
-                WakeWordAegisCheck.IsChecked = ww;
-            }
-
             if (node["liveVoice"] is JsonNode liveVoiceNode && liveVoiceNode.GetValue<bool>() is bool lv)
             {
                 LiveVoiceModeCheck.IsChecked = lv;
@@ -3228,7 +3120,6 @@ public partial class MainWindow : Window
                 ["showGatewayOnStartup"] = showGatewayOnStartup,
                 ["autoFallback"] = AutoFallbackOnOverloadCheck?.IsChecked ?? false,
                 ["autoSendVoice"] = AutoSendVoiceCheck?.IsChecked ?? false,
-                ["wakeWordAegis"] = WakeWordAegisCheck?.IsChecked ?? true,
                 ["liveVoice"] = _isLiveVoiceActive,
                 ["realTimeScreen"] = RealTimeScreenWatchCheck?.IsChecked ?? true,
                 ["excludeCapture"] = ExcludeCaptureCheck?.IsChecked ?? false,

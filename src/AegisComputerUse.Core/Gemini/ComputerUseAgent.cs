@@ -412,7 +412,7 @@ public sealed class ComputerUseAgent
     {
         return await ExecuteWithTransientRetryAsync(async () =>
         {
-            if (options.Provider is AiProviderKind.OpenAI or AiProviderKind.Anthropic or AiProviderKind.DeepSeek)
+            if (options.Provider is AiProviderKind.OpenAI or AiProviderKind.Anthropic or AiProviderKind.DeepSeek or AiProviderKind.OpenRouter)
             {
                 List<JsonNode> trimmedHistory = BuildTrimmedHistoryCopy(history, maxImagesToKeep: 3);
                 if (_multiProvider is not null)

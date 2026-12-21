@@ -118,33 +118,6 @@ public sealed class UsageQuotaTrackerTests
     }
 
     [Fact]
-    public void ParseWakeWordCommand_RecognizesAegisVariantsAndStopCommands()
-    {
-        var wakeOnly = AegisComputerUse.App.MainWindow.ParseWakeWordCommand("Аегис");
-        Assert.True(wakeOnly.WakeWordDetected);
-        Assert.False(wakeOnly.IsStopCommand);
-        Assert.Equal(string.Empty, wakeOnly.Remainder);
-
-        var wakeWithCmd = AegisComputerUse.App.MainWindow.ParseWakeWordCommand("Аегис, открой браузер");
-        Assert.True(wakeWithCmd.WakeWordDetected);
-        Assert.False(wakeWithCmd.IsStopCommand);
-        Assert.Equal("открой браузер", wakeWithCmd.Remainder);
-
-        var englishWake = AegisComputerUse.App.MainWindow.ParseWakeWordCommand("Hey Aegis: take a screenshot");
-        Assert.True(englishWake.WakeWordDetected);
-        Assert.False(englishWake.IsStopCommand);
-        Assert.Equal("take a screenshot", englishWake.Remainder);
-
-        var stopCmd = AegisComputerUse.App.MainWindow.ParseWakeWordCommand("Аегис стоп");
-        Assert.True(stopCmd.WakeWordDetected);
-        Assert.True(stopCmd.IsStopCommand);
-
-        var noWake = AegisComputerUse.App.MainWindow.ParseWakeWordCommand("просто обычный разговор");
-        Assert.False(noWake.WakeWordDetected);
-        Assert.False(noWake.IsStopCommand);
-    }
-
-    [Fact]
     public void ActionSecurityGuard_AllowsUnlimitedSteps_WhenUnlimitedStepsEnabled()
     {
         var guard = new AegisComputerUse.Core.Security.ActionSecurityGuard(
