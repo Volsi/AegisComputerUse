@@ -215,13 +215,13 @@
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
 
-                    <!-- Sidebar Header: Title, Count, Collapse, New Chat & Directory -->
+                    <!-- Sidebar Header: Projects, New Conversation, New Project & Directory -->
                     <StackPanel Grid.Row="0">
                         <!-- Top Row: Title + Collapse -->
                         <Grid Margin="12,12,10,8">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBlock Text="💬" FontSize="13" Margin="0,0,6,0" VerticalAlignment="Center"/>
-                                <TextBlock Text="Чаты" FontSize="13" FontWeight="SemiBold" Foreground="#E2E8F0" VerticalAlignment="Center"/>
+                                <TextBlock Text="🗂" FontSize="13" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                <TextBlock Text="Проекты" FontSize="13" FontWeight="SemiBold" Foreground="#E2E8F0" VerticalAlignment="Center"/>
                                 <Border Background="#1E293B" CornerRadius="8" Padding="6,1.5" Margin="6,0,0,0" VerticalAlignment="Center">
                                     <TextBlock x:Name="SidebarChatCountText" Text="1" FontSize="10.5" Foreground="#94A3B8"/>
                                 </Border>
@@ -231,29 +231,102 @@
                                     Width="26" Height="26"
                                     Padding="0"
                                     Style="{StaticResource GhostPillButton}"
-                                    ToolTip="Свернуть панель чатов"
+                                    ToolTip="Свернуть панель проектов и чатов"
                                     Click="OnToggleSidebarClick"/>
                         </Grid>
 
-                        <!-- Primary "+ Новый чат" Action Button -->
-                        <Button x:Name="NewChatSidebarBtn"
-                                Content="＋ Новый чат"
-                                Style="{StaticResource PrimaryButton}"
-                                Padding="10,8"
-                                FontSize="12.5"
-                                FontWeight="Medium"
-                                Margin="12,0,12,8"
-                                HorizontalAlignment="Stretch"
-                                Click="OnNewChatSessionClick"/>
+                        <!-- Action Row: "+ New Conversation" + "+ Проект" -->
+                        <Grid Margin="12,0,12,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="NewChatSidebarBtn"
+                                    Grid.Column="0"
+                                    Content="＋ New Conversation"
+                                    Style="{StaticResource PrimaryButton}"
+                                    Padding="8,7"
+                                    FontSize="11.8"
+                                    FontWeight="Medium"
+                                    Margin="0,0,6,0"
+                                    HorizontalAlignment="Stretch"
+                                    ToolTip="Создать новый чат (New Conversation) в активном проекте"
+                                    Click="OnNewChatSessionClick"/>
+                            <Button x:Name="NewProjectToggleBtn"
+                                    Grid.Column="1"
+                                    Content="📁＋"
+                                    Style="{StaticResource DarkButton}"
+                                    Padding="9,7"
+                                    FontSize="11.8"
+                                    ToolTip="Создать новый проект (папку проекта)"
+                                    Click="OnToggleNewProjectPanelClick"/>
+                        </Grid>
 
-                        <!-- Connected Working Directory Card -->
+                        <!-- Inline New Project Creator Card -->
+                        <Border x:Name="NewProjectPanel"
+                                Visibility="Collapsed"
+                                Background="#131823"
+                                BorderBrush="#28344B"
+                                BorderThickness="1"
+                                CornerRadius="9"
+                                Padding="9,8"
+                                Margin="12,0,12,8">
+                            <StackPanel>
+                                <TextBlock Text="Новый проект (папка)" FontSize="10.5" FontWeight="SemiBold" Foreground="#93C5FD" Margin="0,0,0,5"/>
+                                <TextBox x:Name="NewProjectNameBox"
+                                         Background="#0B0E14"
+                                         Foreground="#F1F5F9"
+                                         BorderBrush="#253045"
+                                         BorderThickness="1"
+                                         Padding="7,5"
+                                         FontSize="11.5"
+                                         ToolTip="Введите имя проекта и нажмите Enter"
+                                         KeyDown="OnNewProjectNameKeyDown"/>
+                                <TextBlock x:Name="NewProjectFolderHintText"
+                                           Text="Авто-папка в AegisWorkspace\Projects"
+                                           FontSize="9.8"
+                                           Foreground="#64748B"
+                                           TextTrimming="CharacterEllipsis"
+                                           Margin="0,4,0,6"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Button Grid.Column="0"
+                                            Content="📂 Папка"
+                                            Style="{StaticResource GhostPillButton}"
+                                            Padding="7,4"
+                                            FontSize="10.5"
+                                            ToolTip="Выбрать существующую папку на диске"
+                                            Click="OnPickNewProjectFolderClick"/>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal">
+                                        <Button Content="Создать"
+                                                Style="{StaticResource PrimaryButton}"
+                                                Padding="10,4"
+                                                FontSize="10.8"
+                                                Margin="0,0,4,0"
+                                                Click="OnConfirmCreateProjectClick"/>
+                                        <Button Content="✕"
+                                                Style="{StaticResource GhostPillButton}"
+                                                Width="22" Height="22"
+                                                Padding="0"
+                                                FontSize="10"
+                                                Click="OnCancelNewProjectClick"/>
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Connected Project Working Directory Card -->
                         <Border Background="#121622"
                                 BorderBrush="#222B3D"
                                 BorderThickness="1"
                                 CornerRadius="8"
                                 Padding="10,7"
                                 Margin="12,0,12,10"
-                                ToolTip="Текущая безопасная папка (песочница для создаваемых файлов, скриншотов и кода)">
+                                ToolTip="Папка активного проекта (песочница для создаваемых файлов и кода)">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
@@ -262,7 +335,7 @@
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Text="📁" FontSize="13" Margin="0,0,7,0" VerticalAlignment="Center"/>
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                    <TextBlock Text="Рабочая папка" FontSize="10" Foreground="#64748B"/>
+                                    <TextBlock x:Name="SidebarProjectLabelText" Text="Папка проекта" FontSize="10" Foreground="#64748B" TextTrimming="CharacterEllipsis"/>
                                     <TextBlock x:Name="SidebarDirectoryText"
                                                Text="AegisWorkspace"
                                                FontSize="11"
@@ -275,59 +348,146 @@
                                         Style="{StaticResource GhostPillButton}"
                                         Width="22" Height="22"
                                         Padding="0"
-                                        ToolTip="Сменить рабочую папку"
+                                        ToolTip="Сменить папку активного проекта"
                                         Click="OnPickSandboxClick"/>
                             </Grid>
                         </Border>
                     </StackPanel>
 
-                    <!-- Middle: Scrollable Chat History List -->
+                    <!-- Middle: Hierarchical Projects & Conversations Tree -->
                     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="8,0">
-                        <ItemsControl x:Name="ChatSessionsList">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                    <Border Margin="0,0,0,5"
-                                            CornerRadius="8"
-                                            Background="{Binding BackgroundBrush}"
-                                            BorderBrush="{Binding BorderBrush}"
-                                            BorderThickness="1"
-                                            Padding="10,8"
-                                            Cursor="Hand"
-                                            MouseLeftButtonUp="OnChatSessionCardClick">
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
-                                            <StackPanel Grid.Column="0">
-                                                <TextBlock Text="{Binding Title}"
-                                                           FontWeight="SemiBold"
-                                                           FontSize="12"
-                                                           Foreground="{Binding TitleBrush}"
-                                                           TextTrimming="CharacterEllipsis"/>
-                                                <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
-                                                    <TextBlock Text="{Binding FormattedDate}" FontSize="10" Foreground="#64748B"/>
-                                                    <TextBlock Text=" • " FontSize="10" Foreground="#475569"/>
-                                                    <TextBlock Text="{Binding MessageCountText}" FontSize="10" Foreground="#64748B"/>
-                                                </StackPanel>
-                                            </StackPanel>
-                                            <Button Grid.Column="1"
-                                                    Content="✕"
-                                                    Width="18" Height="18"
-                                                    Padding="0"
-                                                    FontSize="9"
-                                                    Foreground="#64748B"
-                                                    Background="Transparent"
-                                                    BorderThickness="0"
+                        <StackPanel>
+                            <ItemsControl x:Name="ProjectsTreeList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Margin="0,0,0,8">
+                                            <!-- Project Folder Header -->
+                                            <Border CornerRadius="8"
+                                                    Background="{Binding HeaderBackground}"
+                                                    BorderBrush="{Binding HeaderBorder}"
+                                                    BorderThickness="1"
+                                                    Padding="8,6"
                                                     Cursor="Hand"
-                                                    ToolTip="Удалить этот чат"
-                                                    Tag="{Binding}"
-                                                    Click="OnDeleteChatSessionClick"/>
-                                        </Grid>
-                                    </Border>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
+                                                    MouseLeftButtonUp="OnProjectHeaderClick">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0"
+                                                               Text="{Binding ExpandGlyph}"
+                                                               FontSize="10.5"
+                                                               Foreground="#94A3B8"
+                                                               Width="13"
+                                                               VerticalAlignment="Center"/>
+                                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <TextBlock Text="📁" FontSize="11.5" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                                                        <TextBlock Text="{Binding Name}"
+                                                                   FontSize="12"
+                                                                   FontWeight="SemiBold"
+                                                                   Foreground="{Binding TitleBrush}"
+                                                                   MaxWidth="132"
+                                                                   TextTrimming="CharacterEllipsis"
+                                                                   VerticalAlignment="Center"/>
+                                                    </StackPanel>
+                                                    <Border Grid.Column="2"
+                                                            Background="#192130"
+                                                            CornerRadius="6"
+                                                            Padding="5,1"
+                                                            Margin="4,0,4,0"
+                                                            VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding ConversationCountText}" FontSize="9.5" Foreground="#94A3B8"/>
+                                                    </Border>
+                                                    <Button Grid.Column="3"
+                                                            Content="＋"
+                                                            Width="20" Height="20"
+                                                            Padding="0"
+                                                            FontSize="11"
+                                                            Foreground="#7DD3FC"
+                                                            Background="Transparent"
+                                                            BorderThickness="0"
+                                                            Cursor="Hand"
+                                                            ToolTip="New Conversation в этом проекте"
+                                                            Tag="{Binding}"
+                                                            Click="OnNewConversationInProjectClick"/>
+                                                    <Button Grid.Column="4"
+                                                            Content="✕"
+                                                            Width="18" Height="18"
+                                                            Padding="0"
+                                                            FontSize="9"
+                                                            Foreground="#64748B"
+                                                            Background="Transparent"
+                                                            BorderThickness="0"
+                                                            Cursor="Hand"
+                                                            Visibility="{Binding CanDeleteVisibility}"
+                                                            ToolTip="Удалить проект"
+                                                            Tag="{Binding}"
+                                                            Click="OnDeleteProjectClick"/>
+                                                </Grid>
+                                            </Border>
+
+                                            <!-- Indented Conversations inside Project -->
+                                            <Border Visibility="{Binding ChildrenVisibility}"
+                                                    Margin="10,4,0,2"
+                                                    Padding="7,0,0,0"
+                                                    BorderBrush="#222B3A"
+                                                    BorderThickness="1.5,0,0,0">
+                                                <ItemsControl ItemsSource="{Binding Conversations}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <Border Margin="0,0,0,4"
+                                                                    CornerRadius="7"
+                                                                    Background="{Binding BackgroundBrush}"
+                                                                    BorderBrush="{Binding BorderBrush}"
+                                                                    BorderThickness="1"
+                                                                    Padding="9,6"
+                                                                    Cursor="Hand"
+                                                                    MouseLeftButtonUp="OnChatSessionCardClick">
+                                                                <Grid>
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="*"/>
+                                                                        <ColumnDefinition Width="Auto"/>
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <StackPanel Grid.Column="0">
+                                                                        <TextBlock Text="{Binding Title}"
+                                                                                   FontWeight="Medium"
+                                                                                   FontSize="11.5"
+                                                                                   Foreground="{Binding TitleBrush}"
+                                                                                   TextTrimming="CharacterEllipsis"/>
+                                                                        <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                                                                            <TextBlock Text="{Binding FormattedDate}" FontSize="9.8" Foreground="#64748B"/>
+                                                                            <TextBlock Text=" • " FontSize="9.8" Foreground="#475569"/>
+                                                                            <TextBlock Text="{Binding MessageCountText}" FontSize="9.8" Foreground="#64748B"/>
+                                                                        </StackPanel>
+                                                                    </StackPanel>
+                                                                    <Button Grid.Column="1"
+                                                                            Content="✕"
+                                                                            Width="17" Height="17"
+                                                                            Padding="0"
+                                                                            FontSize="8.8"
+                                                                            Foreground="#64748B"
+                                                                            Background="Transparent"
+                                                                            BorderThickness="0"
+                                                                            Cursor="Hand"
+                                                                            ToolTip="Удалить этот чат"
+                                                                            Tag="{Binding}"
+                                                                            Click="OnDeleteChatSessionClick"/>
+                                                                </Grid>
+                                                            </Border>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </Border>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+
+                            <ItemsControl x:Name="ChatSessionsList" Visibility="Collapsed"/>
+                        </StackPanel>
                     </ScrollViewer>
 
                     <!-- Bottom: Settings & Audit Report -->
@@ -629,7 +789,7 @@
                         <!-- Prompt Text Box -->
                         <Grid MinHeight="44" MaxHeight="150" Margin="2,2,2,8">
                             <TextBlock x:Name="PromptPlaceholder"
-                                       Text="Напишите задачу, вставьте фото (Ctrl+V) или перетащите файлы..."
+                                       Text="Напишите задачу, /compact для сжатия контекста или вставьте фото (Ctrl+V)..."
                                        Foreground="#647084"
                                        FontSize="13.5"
                                        Margin="4,4,0,0"
@@ -654,6 +814,7 @@
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="Auto"/>
@@ -703,15 +864,27 @@
                                 </Border>
                             </Button>
 
+                            <!-- Quick /compact Context Compression Button -->
+                            <Button x:Name="CompactChatBtn"
+                                    Grid.Column="4"
+                                    Content="⚡ /compact"
+                                    FontFamily="Cascadia Code, Consolas, Segoe UI"
+                                    FontSize="10.8"
+                                    Style="{StaticResource GhostPillButton}"
+                                    Padding="8,4"
+                                    Margin="0,0,6,0"
+                                    ToolTip="Сжать контекст текущего чата (/compact) — уменьшает токены и сохраняет память диалога"
+                                    Click="OnCompactChatClick"/>
+
                             <!-- Context Window Ring Indicator -->
                             <controls:ContextRingControl x:Name="ContextRing"
-                                                         Grid.Column="4"
+                                                         Grid.Column="5"
                                                          Margin="0,0,8,0"
                                                          MouseLeftButtonUp="OnContextRingClick"/>
 
                             <!-- Live Voice Continuous Mode Button -->
                             <Button x:Name="LiveVoiceToggleBtn"
-                                    Grid.Column="5"
+                                    Grid.Column="6"
                                     Style="{StaticResource GhostPillButton}"
                                     Padding="8,4"
                                     Margin="0,0,6,0"
@@ -725,7 +898,7 @@
 
                             <!-- Voice Mic Button -->
                             <Button x:Name="VoiceButton"
-                                    Grid.Column="6"
+                                    Grid.Column="7"
                                     Content="🎙"
                                     FontSize="13.5"
                                     Width="34"
@@ -737,7 +910,7 @@
                                     Click="OnVoiceToggleClick"/>
 
                             <!-- Send / Kill-Switch Button -->
-                            <Grid Grid.Column="7">
+                            <Grid Grid.Column="8">
                                 <Button x:Name="RunButton"
                                         Width="34"
                                         Height="34"

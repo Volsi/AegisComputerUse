@@ -8,55 +8,53 @@
         ShowInTaskbar="False"
         ShowActivated="False"
         IsHitTestVisible="False"
-        Width="200"
-        Height="90"
+        Width="64"
+        Height="64"
         ResizeMode="NoResize"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
         SourceInitialized="OnSourceInitialized">
-    <Canvas Width="200" Height="90" IsHitTestVisible="False">
-        <!-- Animated Click Ripple Ring -->
+    <Canvas Width="64" Height="64" IsHitTestVisible="False">
+        <!-- Subtle Click / Scroll Ripple Ring centered on pointer tip (11.5, 11.5) -->
         <Ellipse x:Name="ClickRipple"
-                 Width="36"
-                 Height="36"
-                 Canvas.Left="-14"
-                 Canvas.Top="-14"
-                 Stroke="#38BDF8"
-                 StrokeThickness="2.5"
-                 Fill="#2238BDF8"
+                 Width="28"
+                 Height="28"
+                 Canvas.Left="-2.5"
+                 Canvas.Top="-2.5"
+                 Stroke="#60A5FA"
+                 StrokeThickness="1.8"
+                 Fill="#1A38BDF8"
                  Opacity="0"
                  RenderTransformOrigin="0.5,0.5">
             <Ellipse.RenderTransform>
-                <ScaleTransform x:Name="RippleScale" ScaleX="0.4" ScaleY="0.4"/>
+                <ScaleTransform x:Name="RippleScale" ScaleX="0.35" ScaleY="0.35"/>
             </Ellipse.RenderTransform>
         </Ellipse>
 
-        <!-- Glowing Virtual AI Cursor Arrow -->
-        <Path Canvas.Left="2"
-              Canvas.Top="2"
-              Data="M 0,0 L 0,22 L 6,16.5 L 10.5,25 L 13.5,23.5 L 9,15 L 16.5,15 Z"
-              Fill="#38BDF8"
-              Stroke="#0A1220"
-              StrokeThickness="1.6">
+        <!-- White Rounded Outline + Light Cyan-Blue Outer Glow -->
+        <Path Canvas.Left="10"
+              Canvas.Top="10"
+              Data="M 1.5,1.5 Q 11.2,3.6 20.2,7.8 Q 11.2,10.8 8.8,20.8 Q 4.0,11.4 1.5,1.5 Z"
+              Fill="#FFFFFF"
+              Stroke="#FFFFFF"
+              StrokeThickness="5.0"
+              StrokeLineJoin="Round"
+              StrokeStartLineCap="Round"
+              StrokeEndLineCap="Round">
             <Path.Effect>
-                <DropShadowEffect Color="#38BDF8" BlurRadius="12" ShadowDepth="0" Opacity="0.85"/>
+                <DropShadowEffect Color="#38BDF8" BlurRadius="8" ShadowDepth="0" Opacity="0.48"/>
             </Path.Effect>
         </Path>
 
-        <!-- Floating AI Action Badge -->
-        <Border Canvas.Left="20"
-                Canvas.Top="18"
-                Background="#E60D1524"
-                BorderBrush="#38BDF8"
-                BorderThickness="1"
-                CornerRadius="8"
-                Padding="8,3">
-            <Border.Effect>
-                <DropShadowEffect BlurRadius="12" ShadowDepth="2" Opacity="0.6" Color="#000000"/>
-            </Border.Effect>
-            <StackPanel Orientation="Horizontal">
-                <Ellipse Width="6" Height="6" Fill="#10B981" Margin="0,0,5,0" VerticalAlignment="Center"/>
-                <TextBlock Text="AEGIS AI" FontSize="10" FontWeight="Bold" Foreground="#7DD3FC" Margin="0,0,5,0" VerticalAlignment="Center"/>
-                <TextBlock x:Name="ActionLabelText" Text="Активен" FontSize="10" Foreground="#E2E8F0" VerticalAlignment="Center"/>
-            </StackPanel>
-        </Border>
+        <!-- Deep Black 3-Wing Rounded Delta Core -->
+        <Path Canvas.Left="10"
+              Canvas.Top="10"
+              Data="M 1.5,1.5 Q 11.2,3.6 20.2,7.8 Q 11.2,10.8 8.8,20.8 Q 4.0,11.4 1.5,1.5 Z"
+              Fill="#05070B"
+              Stroke="#05070B"
+              StrokeThickness="1.8"
+              StrokeLineJoin="Round"
+              StrokeStartLineCap="Round"
+              StrokeEndLineCap="Round"/>
     </Canvas>
 </Window>

@@ -20,7 +20,8 @@ public sealed class ActionSecurityPolicyOptions
 {
     public int MaxStepsPerRun { get; set; } = 25;
     public bool UnlimitedSteps { get; set; }
-    public int MinActionIntervalMs { get; set; } = 250;
+    public int MinActionIntervalMs { get; set; } = 35;
+    public bool PreventConsecutiveDuplicateClicks { get; set; } = true;
     public bool EnforceTargetWindowBounds { get; set; }
     public Win32Interop.RECT? TargetWindowRect { get; set; }
     public bool BlockSensitiveForegroundWindows { get; set; } = true;
@@ -203,9 +204,14 @@ public sealed partial class ActionSecurityGuard
 
             case "scroll":
             case "scroll_at":
+            case "wheel":
+            case "mouse_wheel":
             {
                 if (TryExtractPoint(args, "x", "y", out int nx, out int ny))
                 {
+                    if (nx < 0 || nx > 1000 || ny < 0 || ny > 1000)
+                        return new ActionPolicyDecision(ActionVerdict.Block, $"Coordinates ({nx}, {ny}) out of valid normalized range [0..1000].", functionName);
+
                     var (px, py) = MapToScreen(nx, ny, screenWidth, screenHeight, screenOriginX, screenOriginY);
                     if (!CheckTargetWindowBounds(px, py, out string? boundsErr))
                         return new ActionPolicyDecision(ActionVerdict.Block, boundsErr!, $"{functionName}({nx},{ny})");

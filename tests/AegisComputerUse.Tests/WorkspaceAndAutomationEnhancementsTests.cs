@@ -1,0 +1,312 @@
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using AegisComputerUse.Core.Files;
+using AegisComputerUse.Core.Gemini;
+using AegisComputerUse.Core.Native;
+using AegisComputerUse.Core.Security;
+using AegisComputerUse.Core.Workspace;
+
+namespace AegisComputerUse.Tests;
+
+public sealed class WorkspaceAndAutomationEnhancementsTests : IDisposable
+{
+    private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "AegisEnhancementTests_" + Guid.NewGuid().ToString("N"));
+
+    public WorkspaceAndAutomationEnhancementsTests()
+    {
+        Directory.CreateDirectory(_tempDir);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_tempDir))
+                Directory.Delete(_tempDir, recursive: true);
+        }
+        catch { }
+    }
+
+    [Fact]
+    public void ScrollParser_SupportsNotches_Pixels_AndSignedDeltas()
+    {
+        using var docNotches = JsonDocument.Parse("""{"x":500,"y":500,"direction":"down","magnitude":4}""");
+        var (dir1, notches1) = InputAutomationService.ParseScrollParameters(docNotches.RootElement);
+        Assert.Equal("down", dir1);
+        Assert.Equal(4, notches1);
+
+        using var docPixels = JsonDocument.Parse("""{"direction":"up","magnitude":600}""");
+        var (dir2, notches2) = InputAutomationService.ParseScrollParameters(docPixels.RootElement);
+        Assert.Equal("up", dir2);
+        Assert.Equal(6, notches2);
+
+        using var docDeltaY = JsonDocument.Parse("""{"scroll_y":-3}""");
+        var (dir3, notches3) = InputAutomationService.ParseScrollParameters(docDeltaY.RootElement);
+        Assert.Equal("up", dir3);
+        Assert.Equal(3, notches3);
+
+        var guard = new ActionSecurityGuard(new ActionSecurityPolicyOptions());
+        Assert.Equal(ActionVerdict.Allow, guard.EvaluateAction("scroll_at", docNotches.RootElement, 1, 1920, 1080).Verdict);
+        Assert.Equal(ActionVerdict.Allow, guard.EvaluateAction("scroll_document", docPixels.RootElement, 1, 1920, 1080).Verdict);
+    }
+
+    [Fact]
+    public async Task ComputerUseAgent_CoalescesRedundantHover_AndBlocksDuplicateNextButtonClicks()
+    {
+        var handler = new StubHttpHandler(
+        [
+            // Turn 1: model emits hover_at + click_at("Далее") + extra click_at("Далее") in the SAME turn
+            """
+            {
+              "candidates": [{
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    { "functionCall": { "name": "hover_at", "args": { "x": 520, "y": 780 } } },
+                    { "functionCall": { "name": "click_at", "args": { "x": 520, "y": 780 } } },
+                    { "functionCall": { "name": "click_at", "args": { "x": 520, "y": 780 } } }
+                  ]
+                }
+              }]
+            }
+            """,
+            // Turn 2: model reflexively tries to click "Далее" (522, 779) AGAIN on the very next turn before selecting an answer
+            """
+            {
+              "candidates": [{
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    { "functionCall": { "name": "click_at", "args": { "x": 522, "y": 779 } } }
+                  ]
+                }
+              }]
+            }
+            """,
+            // Turn 3: after receiving duplicate-click prevention feedback, model selects an answer option at (310, 420) and scrolls
+            """
+            {
+              "candidates": [{
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    { "functionCall": { "name": "click_at", "args": { "x": 310, "y": 420 } } },
+                    { "functionCall": { "name": "scroll_at", "args": { "x": 500, "y": 500, "direction": "down", "magnitude": 5 } } }
+                  ]
+                }
+              }]
+            }
+            """,
+            // Turn 4: final answer
+            """
+            {
+              "candidates": [{
+                "content": {
+                  "role": "model",
+                  "parts": [{ "text": "Вариант выбран и страница прокручена без лишних кликов." }]
+                }
+              }]
+            }
+            """
+        ]);
+
+        using var client = new GeminiApiClient(handler);
+        using var secret = SealedSecret.Create("AIzaSyAntiDuplicateTestKey123456789".AsSpan());
+        var recordedInput = new RecordingInputStub();
+        var policy = new ActionSecurityPolicyOptions
+        {
+            MinActionIntervalMs = 0,
+            BlockSensitiveForegroundWindows = false,
+            PreventConsecutiveDuplicateClicks = true
+        };
+        var agent = new ComputerUseAgent(
+            client,
+            new StubScreenCapture(),
+            recordedInput,
+            new ActionSecurityGuard(policy),
+            new UniversalFileCreator(new SafeFileSandbox(_tempDir)),
+            policy);
+
+        string answer = await agent.RunTurnAsync(
+            secret,
+            "Пройди вопрос теста аккуратно",
+            [],
+            [],
+            new GeminiRequestOptions(Model: "gemini-3.5-flash-lite", EnableComputerUse: true),
+            _ => Task.FromResult(true),
+            _ => { },
+            CancellationToken.None);
+
+        Assert.Contains("без лишних кликов", answer, StringComparison.Ordinal);
+
+        // Verify exact executed hardware actions:
+        // 1) Turn 1: hover coalesced, 1st click_at(520,780) executed, 2nd click_at skipped!
+        // 2) Turn 2: reflexive duplicate click_at(522,779) blocked/skipped!
+        // 3) Turn 3: click_at(310,420) + scroll_at executed!
+        Assert.Equal(3, recordedInput.Actions.Count);
+        Assert.Equal("click_at(520,780)", recordedInput.Actions[0]);
+        Assert.Equal("click_at(310,420)", recordedInput.Actions[1]);
+        Assert.Equal("scroll_at(500,500)", recordedInput.Actions[2]);
+    }
+
+    [Fact]
+    public void ProjectWorkspaceStore_PersistsProjectsAndConversations_AndStripsHeavyScreenshots()
+    {
+        string saveFile = Path.Combine(_tempDir, "chats_v1.json");
+        string bigBase64 = Convert.ToBase64String(new byte[8192]);
+
+        var history = new List<JsonNode>
+        {
+            new JsonObject
+            {
+                ["role"] = "user",
+                ["parts"] = new JsonArray
+                {
+                    new JsonObject { ["text"] = "Создай структуру проекта" },
+                    new JsonObject
+                    {
+                        ["inlineData"] = new JsonObject
+                        {
+                            ["mimeType"] = "image/png",
+                            ["data"] = bigBase64
+                        }
+                    }
+                }
+            },
+            new JsonObject
+            {
+                ["role"] = "model",
+                ["parts"] = new JsonArray
+                {
+                    new JsonObject { ["text"] = "Структура создана." }
+                }
+            }
+        };
+
+        var proj1 = new SavedProjectRecord { Id = "p1", Name = "Веб-автоматизация", FolderPath = Path.Combine(_tempDir, "WebProj") };
+        var proj2 = new SavedProjectRecord { Id = "p2", Name = "Аналитика", FolderPath = Path.Combine(_tempDir, "AnalyticsProj") };
+        var conv1 = new SavedConversationRecord
+        {
+            Id = "c1",
+            ProjectId = "p1",
+            Title = "Прохождение теста",
+            WorkingDirectory = proj1.FolderPath,
+            HistoryJson = ProjectWorkspaceStore.SerializeHistoryForDisk(history),
+            Messages =
+            [
+                new SavedChatMessageRecord { Role = "user", Header = "Вы", MarkdownText = "Создай структуру проекта", TimeText = "16:50" },
+                new SavedChatMessageRecord { Role = "assistant", Header = "Gemini", MarkdownText = "Структура создана.", TimeText = "16:51" }
+            ]
+        };
+
+        var snapshot = new WorkspacePersistenceSnapshot
+        {
+            ActiveProjectId = "p1",
+            ActiveConversationId = "c1",
+            Projects = [proj1, proj2],
+            Conversations = [conv1]
+        };
+
+        ProjectWorkspaceStore.SaveSnapshot(saveFile, snapshot);
+        string rawDiskJson = File.ReadAllText(saveFile, Encoding.UTF8);
+        Assert.DoesNotContain(bigBase64, rawDiskJson, StringComparison.Ordinal);
+
+        WorkspacePersistenceSnapshot? loaded = ProjectWorkspaceStore.LoadSnapshot(saveFile);
+        Assert.NotNull(loaded);
+        Assert.Equal(2, loaded!.Projects.Count);
+        Assert.Single(loaded.Conversations);
+        Assert.Equal("c1", loaded.ActiveConversationId);
+        Assert.Equal("Прохождение теста", loaded.Conversations[0].Title);
+        Assert.Equal(2, loaded.Conversations[0].Messages.Count);
+
+        List<JsonNode> restoredHistory = ProjectWorkspaceStore.DeserializeHistoryFromDisk(loaded.Conversations[0].HistoryJson);
+        Assert.Equal(2, restoredHistory.Count);
+    }
+
+    [Fact]
+    public async Task ChatContextCompactor_ShrinksContextTokens_WhilePreservingMemorySummary()
+    {
+        var messages = new List<SavedChatMessageRecord>
+        {
+            new() { Role = "user", MarkdownText = "Создай отчёт report.docx по продажам за Q4 и сохрани в папке проекта." },
+            new() { Role = "assistant", MarkdownText = "Я проанализировал данные и создал файл report.docx (24 КБ) с таблицами Q4." },
+            new() { Role = "user", MarkdownText = "Теперь открой браузер, проскролль вниз до формы и выбери тариф Pro." },
+            new() { Role = "assistant", MarkdownText = "Форма прокручена через scroll_at, выбран тариф Pro, ожидаю подтверждения." }
+        };
+
+        var bloatedHistory = new List<JsonNode>();
+        for (int i = 0; i < 8; i++)
+        {
+            bloatedHistory.Add(new JsonObject
+            {
+                ["role"] = "user",
+                ["parts"] = new JsonArray
+                {
+                    new JsonObject { ["text"] = $"Шаг {i}: длинный контекст и история экрана " + new string('x', 800) },
+                    new JsonObject
+                    {
+                        ["inlineData"] = new JsonObject
+                        {
+                            ["mimeType"] = "image/png",
+                            ["data"] = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+                        }
+                    }
+                }
+            });
+        }
+
+        ChatCompactionResult result = await ChatContextCompactor.CompactAsync(
+            messages,
+            bloatedHistory,
+            existingSummary: null,
+            customFocus: "сохрани созданные файлы и выбранный тариф",
+            reportedTotalTokens: null,
+            modelSummarizer: (_, _) => Task.FromResult<string?>(
+                "• Создан отчёт report.docx по продажам за Q4.\n• В браузере выбран тариф Pro после прокрутки страницы."));
+
+        Assert.True(result.NewTokensEstimate < result.PreviousTokensEstimate / 4);
+        Assert.Equal(2, result.CompactedHistory.Count);
+        Assert.Contains("report.docx", result.SummaryText, StringComparison.Ordinal);
+        Assert.Contains("/compact", result.CompactedHistory[0].ToJsonString(), StringComparison.Ordinal);
+    }
+
+    private sealed class StubScreenCapture : IScreenCaptureService
+    {
+        private static readonly byte[] TinyPng = Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+
+        public ScreenCaptureFrame CaptureDesktopOrWindow(Win32Interop.RECT? targetWindowRect = null, int maxOutputWidth = 1920) =>
+            new(TinyPng, "image/png", 1920, 1080, 0, 0);
+    }
+
+    private sealed class RecordingInputStub : IInputAutomationService
+    {
+        public List<string> Actions { get; } = [];
+
+        public Task<string> ExecuteAsync(string functionName, JsonElement args, int screenWidth, int screenHeight, int originX, int originY, CancellationToken ct)
+        {
+            int x = args.TryGetProperty("x", out var xEl) && xEl.TryGetInt32(out int xv) ? xv : -1;
+            int y = args.TryGetProperty("y", out var yEl) && yEl.TryGetInt32(out int yv) ? yv : -1;
+            Actions.Add($"{functionName}({x},{y})");
+            return Task.FromResult($"Executed {functionName}({x},{y})");
+        }
+    }
+
+    private sealed class StubHttpHandler(IReadOnlyList<string> responses) : HttpMessageHandler
+    {
+        private int _idx;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            string body = responses[Math.Min(_idx++, responses.Count - 1)];
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json")
+            });
+        }
+    }
+}

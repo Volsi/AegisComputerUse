@@ -1115,18 +1115,31 @@ public sealed partial class MultiProviderTransport : IDisposable
             });
         yield return (
             "scroll_at",
-            "Scroll at (x, y) in direction up/down/left/right.",
+            "Scroll mouse wheel at normalized coordinates (x, y in 0..1000; defaults to screen center 500,500) in direction 'down', 'up', 'left', or 'right'. magnitude: 1..15 wheel notches (default 5).",
             new JsonObject
             {
                 ["type"] = "object",
                 ["properties"] = new JsonObject
                 {
-                    ["x"] = new JsonObject { ["type"] = "integer" },
-                    ["y"] = new JsonObject { ["type"] = "integer" },
-                    ["direction"] = new JsonObject { ["type"] = "string" },
-                    ["magnitude"] = new JsonObject { ["type"] = "integer" }
+                    ["x"] = new JsonObject { ["type"] = "integer", ["description"] = "Normalized X (0..1000), default 500" },
+                    ["y"] = new JsonObject { ["type"] = "integer", ["description"] = "Normalized Y (0..1000), default 500" },
+                    ["direction"] = new JsonObject { ["type"] = "string", ["description"] = "'down', 'up', 'left', or 'right'" },
+                    ["magnitude"] = new JsonObject { ["type"] = "integer", ["description"] = "Wheel notches (1..15, default 5) or pixels (100..1500)" }
                 },
-                ["required"] = new JsonArray { "x", "y", "direction" }
+                ["required"] = new JsonArray { "direction" }
+            });
+        yield return (
+            "scroll_document",
+            "Scroll the active page or window smoothly ('down', 'up', 'left', 'right').",
+            new JsonObject
+            {
+                ["type"] = "object",
+                ["properties"] = new JsonObject
+                {
+                    ["direction"] = new JsonObject { ["type"] = "string", ["description"] = "'down', 'up', 'left', or 'right'" },
+                    ["magnitude"] = new JsonObject { ["type"] = "integer", ["description"] = "Wheel notches (1..15, default 5)" }
+                },
+                ["required"] = new JsonArray { "direction" }
             });
         yield return (
             "drag_and_drop",

@@ -43,12 +43,11 @@ public partial class AgentCursorOverlayWindow : Window
 
     public void MoveToScreenPoint(int screenX, int screenY, string actionLabel, bool isClick)
     {
-        double dipX = screenX / Math.Max(0.5, _dpiScaleX) - 2;
-        double dipY = screenY / Math.Max(0.5, _dpiScaleY) - 2;
+        // Tip hotspot sits at (11.5, 11.5) inside the 64x64 overlay canvas so glow & white border never clip
+        double dipX = screenX / Math.Max(0.5, _dpiScaleX) - 11.5;
+        double dipY = screenY / Math.Max(0.5, _dpiScaleY) - 11.5;
         if (!double.IsFinite(dipX) || !double.IsFinite(dipY))
             return;
-
-        ActionLabelText.Text = string.IsNullOrWhiteSpace(actionLabel) ? "Действие" : actionLabel;
 
         bool wasHiddenOrUnset = !IsVisible || double.IsNaN(Left) || double.IsNaN(Top);
         if (wasHiddenOrUnset)
@@ -63,9 +62,9 @@ public partial class AgentCursorOverlayWindow : Window
         {
             double fromX = Left;
             double fromY = Top;
-            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-            BeginAnimation(LeftProperty, new DoubleAnimation(fromX, dipX, TimeSpan.FromMilliseconds(140)) { EasingFunction = ease });
-            BeginAnimation(TopProperty, new DoubleAnimation(fromY, dipY, TimeSpan.FromMilliseconds(140)) { EasingFunction = ease });
+            var ease = new QuarticEase { EasingMode = EasingMode.EaseOut };
+            BeginAnimation(LeftProperty, new DoubleAnimation(fromX, dipX, TimeSpan.FromMilliseconds(65)) { EasingFunction = ease });
+            BeginAnimation(TopProperty, new DoubleAnimation(fromY, dipY, TimeSpan.FromMilliseconds(65)) { EasingFunction = ease });
         }
 
         if (isClick)
@@ -84,11 +83,11 @@ public partial class AgentCursorOverlayWindow : Window
 
     private void PlayClickRipple()
     {
-        var scaleAnim = new DoubleAnimation(0.35, 1.35, TimeSpan.FromMilliseconds(280))
+        var scaleAnim = new DoubleAnimation(0.35, 1.25, TimeSpan.FromMilliseconds(180))
         {
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
         };
-        var opacityAnim = new DoubleAnimation(0.95, 0.0, TimeSpan.FromMilliseconds(320));
+        var opacityAnim = new DoubleAnimation(0.85, 0.0, TimeSpan.FromMilliseconds(200));
 
         RippleScale.BeginAnimation(System.Windows.Media.ScaleTransform.ScaleXProperty, scaleAnim);
         RippleScale.BeginAnimation(System.Windows.Media.ScaleTransform.ScaleYProperty, scaleAnim);

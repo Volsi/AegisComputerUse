@@ -134,7 +134,7 @@ public sealed class InputAutomationService : IInputAutomationService
                 if (count == 2 || btn == "double")
                 {
                     ClickMouse(Win32Interop.MOUSEEVENTF_LEFTDOWN, Win32Interop.MOUSEEVENTF_LEFTUP);
-                    await Task.Delay(55, ct).ConfigureAwait(false);
+                    await Task.Delay(32, ct).ConfigureAwait(false);
                     ClickMouse(Win32Interop.MOUSEEVENTF_LEFTDOWN, Win32Interop.MOUSEEVENTF_LEFTUP);
                     return $"Double-clicked at ({px}, {py})";
                 }
@@ -143,7 +143,7 @@ public sealed class InputAutomationService : IInputAutomationService
                     for (int i = 0; i < 3; i++)
                     {
                         ClickMouse(Win32Interop.MOUSEEVENTF_LEFTDOWN, Win32Interop.MOUSEEVENTF_LEFTUP);
-                        if (i < 2) await Task.Delay(50, ct).ConfigureAwait(false);
+                        if (i < 2) await Task.Delay(28, ct).ConfigureAwait(false);
                     }
                     return $"Triple-clicked at ({px}, {py})";
                 }
@@ -155,11 +155,12 @@ public sealed class InputAutomationService : IInputAutomationService
             case "double_click":
             case "double_click_at":
             case "double_click_coordinate":
+            case "double_click_at_coordinate":
             {
                 var (px, py) = ReadAndMapPoint(args, "x", "y", screenWidth, screenHeight, originX, originY);
                 notifyAndMove(px, py, "Двойной клик", true);
                 ClickMouse(Win32Interop.MOUSEEVENTF_LEFTDOWN, Win32Interop.MOUSEEVENTF_LEFTUP);
-                await Task.Delay(55, ct).ConfigureAwait(false);
+                await Task.Delay(32, ct).ConfigureAwait(false);
                 ClickMouse(Win32Interop.MOUSEEVENTF_LEFTDOWN, Win32Interop.MOUSEEVENTF_LEFTUP);
                 return $"Double-clicked at ({px}, {py})";
             }
@@ -172,7 +173,7 @@ public sealed class InputAutomationService : IInputAutomationService
                 for (int i = 0; i < 3; i++)
                 {
                     ClickMouse(Win32Interop.MOUSEEVENTF_LEFTDOWN, Win32Interop.MOUSEEVENTF_LEFTUP);
-                    if (i < 2) await Task.Delay(50, ct).ConfigureAwait(false);
+                    if (i < 2) await Task.Delay(28, ct).ConfigureAwait(false);
                 }
                 return $"Triple-clicked at ({px}, {py})";
             }
@@ -243,17 +244,17 @@ public sealed class InputAutomationService : IInputAutomationService
             {
                 var (sx, sy) = ReadAndMapPoint(args, "x", "y", screenWidth, screenHeight, originX, originY);
                 var (dx, dy) = ReadAndMapPoint(args, "destination_x", "destination_y", screenWidth, screenHeight, originX, originY);
-                MoveCursor(sx, sy);
-                await Task.Delay(40, ct).ConfigureAwait(false);
+                notifyAndMove(sx, sy, "Перетаскивание", true);
+                await Task.Delay(20, ct).ConfigureAwait(false);
                 SendMouseFlags(Win32Interop.MOUSEEVENTF_LEFTDOWN, 0);
-                const int steps = 10;
+                const int steps = 7;
                 for (int i = 1; i <= steps; i++)
                 {
                     ct.ThrowIfCancellationRequested();
                     int ix = sx + (dx - sx) * i / steps;
                     int iy = sy + (dy - sy) * i / steps;
-                    MoveCursor(ix, iy);
-                    await Task.Delay(18, ct).ConfigureAwait(false);
+                    notifyAndMove(ix, iy, "Перетаскивание", false);
+                    await Task.Delay(11, ct).ConfigureAwait(false);
                 }
                 SendMouseFlags(Win32Interop.MOUSEEVENTF_LEFTUP, 0);
                 return $"Dragged from ({sx},{sy}) to ({dx},{dy})";
@@ -267,9 +268,9 @@ public sealed class InputAutomationService : IInputAutomationService
                 if (ActionSecurityGuard.TryExtractPoint(args, "x", "y", out int nx, out int ny))
                 {
                     var (px, py) = ActionSecurityGuard.MapToScreen(nx, ny, screenWidth, screenHeight, originX, originY);
-                    MoveCursor(px, py);
+                    notifyAndMove(px, py, "Ввод", true);
                     ClickMouse(Win32Interop.MOUSEEVENTF_LEFTDOWN, Win32Interop.MOUSEEVENTF_LEFTUP);
-                    await Task.Delay(80, ct).ConfigureAwait(false);
+                    await Task.Delay(35, ct).ConfigureAwait(false);
                 }
 
                 string text = args.TryGetProperty("text", out var tEl) ? tEl.GetString() ?? string.Empty : string.Empty;
@@ -279,16 +280,16 @@ public sealed class InputAutomationService : IInputAutomationService
                 if (clearBefore)
                 {
                     SendKeyCombination("ctrl+a");
-                    await Task.Delay(35, ct).ConfigureAwait(false);
+                    await Task.Delay(18, ct).ConfigureAwait(false);
                     SendSingleVirtualKey(0x08); // Backspace
-                    await Task.Delay(35, ct).ConfigureAwait(false);
+                    await Task.Delay(18, ct).ConfigureAwait(false);
                 }
 
                 TypeUnicodeText(text);
 
                 if (pressEnter)
                 {
-                    await Task.Delay(35, ct).ConfigureAwait(false);
+                    await Task.Delay(20, ct).ConfigureAwait(false);
                     SendSingleVirtualKey(0x0D);
                 }
 
@@ -308,26 +309,26 @@ public sealed class InputAutomationService : IInputAutomationService
 
             case "scroll":
             case "scroll_at":
+            case "scroll_document":
+            case "wheel":
+            case "mouse_wheel":
             {
+                int px;
+                int py;
                 if (ActionSecurityGuard.TryExtractPoint(args, "x", "y", out int nx, out int ny))
                 {
-                    var (px, py) = ActionSecurityGuard.MapToScreen(nx, ny, screenWidth, screenHeight, originX, originY);
-                    MoveCursor(px, py);
+                    (px, py) = ActionSecurityGuard.MapToScreen(nx, ny, screenWidth, screenHeight, originX, originY);
                 }
-                string dir = args.TryGetProperty("direction", out var dEl) ? dEl.GetString() ?? "down" : "down";
-                int mag = args.TryGetProperty("magnitude", out var mEl) && mEl.TryGetInt32(out int m) ? Math.Clamp(m, 1, 2000)
-                        : args.TryGetProperty("amount", out var aEl) && aEl.TryGetInt32(out int a) ? Math.Clamp(a, 1, 2000)
-                        : 400;
-                ExecuteScroll(dir, mag);
-                return $"Scrolled {dir} ({mag})";
-            }
+                else
+                {
+                    // Default to center of captured target window / screen so wheel events hit the active page rather than Aegis sidebar
+                    (px, py) = ActionSecurityGuard.MapToScreen(500, 500, screenWidth, screenHeight, originX, originY);
+                }
 
-            case "scroll_document":
-            {
-                string dir = args.TryGetProperty("direction", out var dEl) ? dEl.GetString() ?? "down" : "down";
-                int mag = args.TryGetProperty("magnitude", out var mEl) && mEl.TryGetInt32(out int m) ? Math.Clamp(m, 1, 2000) : 500;
-                ExecuteScroll(dir, mag);
-                return $"Scrolled document {dir} ({mag})";
+                var (dir, wheelNotches) = ParseScrollParameters(args);
+                notifyAndMove(px, py, $"Скролл {dir}", true);
+                await ExecuteSmoothScrollAsync(dir, wheelNotches, ct).ConfigureAwait(false);
+                return $"Scrolled {dir} ({wheelNotches} notches) at ({px}, {py})";
             }
 
             case "wait":
@@ -442,23 +443,107 @@ public sealed class InputAutomationService : IInputAutomationService
         Win32Interop.SendInput(1, [input], Marshal.SizeOf<Win32Interop.INPUT>());
     }
 
-    private static void ExecuteScroll(string direction, int magnitude)
+    internal static (string Direction, int WheelNotches) ParseScrollParameters(JsonElement args)
     {
-        int notches = Math.Max(1, magnitude / 100) * 120;
-        switch (direction.ToLowerInvariant())
+        string dir = args.TryGetProperty("direction", out var dEl) && dEl.ValueKind == JsonValueKind.String
+            ? dEl.GetString()?.Trim().ToLowerInvariant() ?? "down"
+            : string.Empty;
+
+        int rawAmount = 0;
+        bool hasExplicitAmount = false;
+        foreach (string prop in new[] { "magnitude", "amount", "clicks", "ticks", "lines" })
         {
-            case "up":
-                SendMouseFlags(Win32Interop.MOUSEEVENTF_WHEEL, unchecked((uint)notches));
-                break;
-            case "down":
-                SendMouseFlags(Win32Interop.MOUSEEVENTF_WHEEL, unchecked((uint)(-notches)));
-                break;
-            case "left":
-                SendMouseFlags(Win32Interop.MOUSEEVENTF_HWHEEL, unchecked((uint)(-notches)));
-                break;
-            case "right":
-                SendMouseFlags(Win32Interop.MOUSEEVENTF_HWHEEL, unchecked((uint)notches));
-                break;
+            if (args.TryGetProperty(prop, out var el))
+            {
+                if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out double dv))
+                {
+                    rawAmount = (int)Math.Round(Math.Abs(dv));
+                    hasExplicitAmount = true;
+                    break;
+                }
+                if (el.ValueKind == JsonValueKind.String && int.TryParse(el.GetString(), out int sv))
+                {
+                    rawAmount = Math.Abs(sv);
+                    hasExplicitAmount = true;
+                    break;
+                }
+            }
+        }
+
+        // Support signed delta_y / scroll_y / dy / delta_x / scroll_x / dx conventions used by OpenAI/OpenRouter/Anthropic models
+        if (string.IsNullOrEmpty(dir) || !hasExplicitAmount)
+        {
+            foreach (string yProp in new[] { "delta_y", "scroll_y", "dy" })
+            {
+                if (args.TryGetProperty(yProp, out var yEl) && yEl.ValueKind == JsonValueKind.Number && yEl.TryGetDouble(out double dy) && Math.Abs(dy) > 0.01)
+                {
+                    if (string.IsNullOrEmpty(dir)) dir = dy > 0 ? "down" : "up";
+                    if (!hasExplicitAmount)
+                    {
+                        rawAmount = (int)Math.Round(Math.Abs(dy));
+                        hasExplicitAmount = true;
+                    }
+                    break;
+                }
+            }
+
+            if (string.IsNullOrEmpty(dir))
+            {
+                foreach (string xProp in new[] { "delta_x", "scroll_x", "dx" })
+                {
+                    if (args.TryGetProperty(xProp, out var xEl) && xEl.ValueKind == JsonValueKind.Number && xEl.TryGetDouble(out double dx) && Math.Abs(dx) > 0.01)
+                    {
+                        dir = dx > 0 ? "right" : "left";
+                        if (!hasExplicitAmount)
+                        {
+                            rawAmount = (int)Math.Round(Math.Abs(dx));
+                            hasExplicitAmount = true;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (dir is not ("up" or "down" or "left" or "right"))
+            dir = "down";
+
+        // Small numbers (1..25) represent wheel notches/ticks directly; larger numbers (>=26) represent pixels (~100px per notch)
+        int notches = !hasExplicitAmount || rawAmount <= 0
+            ? 5
+            : rawAmount <= 25
+                ? Math.Clamp(rawAmount, 1, 18)
+                : Math.Clamp((int)Math.Round(rawAmount / 100.0), 1, 18);
+
+        return (dir, notches);
+    }
+
+    private static async Task ExecuteSmoothScrollAsync(string direction, int totalNotches, CancellationToken ct)
+    {
+        int clamped = Math.Clamp(totalNotches, 1, 18);
+        bool horizontal = direction is "left" or "right";
+        uint flag = horizontal ? Win32Interop.MOUSEEVENTF_HWHEEL : Win32Interop.MOUSEEVENTF_WHEEL;
+        int sign = direction switch
+        {
+            "up" => 1,
+            "down" => -1,
+            "right" => 1,
+            "left" => -1,
+            _ => -1
+        };
+
+        int remaining = clamped;
+        while (remaining > 0)
+        {
+            ct.ThrowIfCancellationRequested();
+            int stepNotches = Math.Min(2, remaining);
+            int delta = sign * stepNotches * 120;
+            SendMouseFlags(flag, unchecked((uint)delta));
+            remaining -= stepNotches;
+            if (remaining > 0)
+            {
+                await Task.Delay(8, ct).ConfigureAwait(false);
+            }
         }
     }
 

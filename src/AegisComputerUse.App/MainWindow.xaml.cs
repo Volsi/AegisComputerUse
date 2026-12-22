@@ -21,6 +21,7 @@ using AegisComputerUse.Core.Files;
 using AegisComputerUse.Core.Gemini;
 using AegisComputerUse.Core.Native;
 using AegisComputerUse.Core.Security;
+using AegisComputerUse.Core.Workspace;
 using Microsoft.Win32;
 
 namespace AegisComputerUse.App;
@@ -81,8 +82,12 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<AttachmentViewItem> _attachments = [];
     private readonly ObservableCollection<CreatedFileViewItem> _createdFiles = [];
     private readonly ObservableCollection<ChatEntry> _chatEntries = [];
+    private readonly ObservableCollection<ProjectGroupItem> _projects = [];
     private readonly ObservableCollection<ChatSessionItem> _chatSessions = [];
+    private ProjectGroupItem? _activeProject;
     private ChatSessionItem? _activeSession;
+    private string? _pendingNewProjectFolder;
+    private bool _isRestoringWorkspace;
     private readonly ObservableCollection<DetectedModelCardItem> _detectedModels = [];
     private readonly ObservableCollection<OtherModelQuotaCard> _quotaOtherModels = [];
     private readonly UsageQuotaTracker _quotaTracker = new();
@@ -155,6 +160,7 @@ public partial class MainWindow : Window
         AttachmentsList.ItemsSource = _attachments;
         CreatedFilesList.ItemsSource = _createdFiles;
         ChatItems.ItemsSource = _chatEntries;
+        ProjectsTreeList.ItemsSource = _projects;
         ChatSessionsList.ItemsSource = _chatSessions;
         DetectedModelsList.ItemsSource = _detectedModels;
         QuotaOtherModelsList.ItemsSource = _quotaOtherModels;
@@ -167,7 +173,7 @@ public partial class MainWindow : Window
         _chatEntries.CollectionChanged += (_, _) =>
             EmptyStatePanel.Visibility = _chatEntries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        CreateNewChatSession("Диалог 1");
+        LoadOrInitializeWorkspace();
         SandboxPathText.Text = _sandboxRoot;
         UpdateSidebarDirectoryUi();
         RefreshHardeningBadge();
@@ -271,6 +277,7 @@ public partial class MainWindow : Window
 
     private void OnWindowClosed(object? sender, EventArgs e)
     {
+        PersistWorkspaceToDisk();
         CloseAllPopups();
         _agentCursorOverlay?.Close();
         _agentCursorOverlay = null;
@@ -461,17 +468,6 @@ public partial class MainWindow : Window
         ExcludeCaptureCheck.IsChecked = ExcludeCaptureCheck.IsChecked != true;
         ApplyCaptureExclusion();
         SaveAppSettings();
-
-        bool isExcluded = ExcludeCaptureCheck.IsChecked == true;
-        AddStatusCard(
-            isExcluded ? "ЗАЩИТА СТРИМА ВКЛЮЧЕНА" : "РЕЖИМ ТРАНСЛЯЦИИ ВКЛЮЧЕН",
-            isExcluded
-                ? "Окно Aegis скрыто от захвата экрана DWM (теперь не отображается в Discord, OBS и скриншотах)."
-                : "Окно Aegis теперь полностью видимо при демонстрации экрана в Discord, OBS и на скриншотах.",
-            isExcluded ? "#8B94A6" : "#38BDF8",
-            isExcluded ? "#14171F" : "#0F1B29",
-            isExcluded ? "#262C38" : "#1E3A5F",
-            isExcluded ? "🛡" : "👁");
     }
 
     // ==================== Settings Modal & Add Model Workflow ====================
@@ -967,11 +963,6 @@ public partial class MainWindow : Window
         UpdateUsageUi();
         SaveAppSettings();
 
-        AddStatusCard(
-            "КЛЮЧ ПОДКЛЮЧЁН",
-            $"{AiProviderCatalog.GetProviderDisplayName(provider)}: открыт доступ к {modelsToConnect.Count} моделям. Активна: {_activeModel?.DisplayName}.",
-            "#10B981", "#0D201A", "#164E3A", "🔑");
-
         return modelsToConnect.Count;
     }
 
@@ -1259,11 +1250,6 @@ public partial class MainWindow : Window
         {
             SettingsAddSuccessText.Text = $"✓ Вход через Google ({session.Email}) выполнен! Подключено {modelsToConnect.Count} моделей Gemini.";
             SettingsAddSuccessText.Visibility = Visibility.Visible;
-
-            AddStatusCard(
-                "GOOGLE АККАУНТ ПОДКЛЮЧЁН",
-                $"Выполнен вход как {session.Email}. Открыт доступ к {modelsToConnect.Count} моделям Gemini (Bearer OAuth 2.0).",
-                "#10B981", "#0D201A", "#164E3A", "🔵");
         }
     }
 
@@ -1374,11 +1360,6 @@ public partial class MainWindow : Window
 
                 SettingsAddSuccessText.Text = $"✓ Модель {newEntry.DisplayName} ({newEntry.ModelId}) подключена и активна. Закройте настройки (✕) для работы в чате или добавьте ещё одну модель.";
                 SettingsAddSuccessText.Visibility = Visibility.Visible;
-
-                AddStatusCard(
-                    "МОДЕЛЬ ДОБАВЛЕНА",
-                    $"{AiProviderCatalog.GetProviderDisplayName(newEntry.Provider)} • {newEntry.DisplayName} ({newEntry.ModelId}) подключена ({(persist ? "DPAPI + AES-GCM Vault" : "Только RAM AES-GCM")}).",
-                    "#10B981", "#0D201A", "#164E3A", "🤖");
             }
             catch
             {
@@ -1480,8 +1461,8 @@ public partial class MainWindow : Window
             RefreshConfiguredModelsUi();
             RefreshUnifiedSelectorUi();
             UpdateUsageUi();
-
-            AddStatusCard("VAULT РАЗБЛОКИРОВАН", $"Загружено моделей в защищённую RAM: {unlocked.Count}.", "#10B981", "#0D201A", "#164E3A", "🔓");
+            SettingsAddSuccessText.Text = $"✓ Vault разблокирован: загружено {unlocked.Count} моделей.";
+            SettingsAddSuccessText.Visibility = Visibility.Visible;
         }
         catch (Exception ex)
         {
@@ -1548,11 +1529,6 @@ public partial class MainWindow : Window
             UpdateUsageUi();
 
             CloseSettingsModal();
-
-            AddStatusCard(
-                "НЕЙРОСЕТЬ ПОДКЛЮЧЕНА",
-                $"{AiProviderCatalog.GetProviderDisplayName(newEntry.Provider)} • {newEntry.DisplayName} ({newEntry.ModelId}) подключена и выбрана для работы.",
-                "#10B981", "#0D201A", "#164E3A", "🤖");
         }
         catch (Exception ex)
         {
@@ -2440,9 +2416,413 @@ public partial class MainWindow : Window
     private void OnClearChatClick(object sender, RoutedEventArgs e) =>
         CreateNewChatSession();
 
-    private void CreateNewChatSession(string? title = null)
+    private string GetWorkspacePersistencePath() =>
+        _isCustomVaultForTests
+            ? Path.Combine(_multiVault.VaultDirectory, "chats_v1.json")
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AegisComputerUse", "chats_v1.json");
+
+    private void LoadOrInitializeWorkspace()
+    {
+        _isRestoringWorkspace = true;
+        try
+        {
+            Directory.CreateDirectory(_sandboxRoot);
+            WorkspacePersistenceSnapshot? snap = _isCustomVaultForTests
+                ? null
+                : ProjectWorkspaceStore.LoadSnapshot(GetWorkspacePersistencePath());
+
+            if (snap is not null && snap.Projects.Count > 0)
+            {
+                _projects.Clear();
+                _chatSessions.Clear();
+
+                foreach (var pRec in snap.Projects)
+                {
+                    string folder = string.IsNullOrWhiteSpace(pRec.FolderPath) ? _sandboxRoot : pRec.FolderPath;
+                    try { Directory.CreateDirectory(folder); } catch { folder = _sandboxRoot; }
+
+                    _projects.Add(new ProjectGroupItem
+                    {
+                        Id = pRec.Id,
+                        Name = pRec.Name,
+                        FolderPath = folder,
+                        CreatedAt = pRec.CreatedAt,
+                        IsExpanded = pRec.IsExpanded
+                    });
+                }
+
+                foreach (var cRec in snap.Conversations)
+                {
+                    var ownerProject = _projects.FirstOrDefault(p => p.Id == cRec.ProjectId) ?? _projects[0];
+                    var session = new ChatSessionItem
+                    {
+                        Id = cRec.Id,
+                        ProjectId = ownerProject.Id,
+                        Title = string.IsNullOrWhiteSpace(cRec.Title) ? "New Conversation" : cRec.Title,
+                        CreatedAt = cRec.CreatedAt,
+                        WorkingDirectory = string.IsNullOrWhiteSpace(cRec.WorkingDirectory) ? ownerProject.FolderPath : cRec.WorkingDirectory,
+                        CompactedSummary = cRec.CompactedSummary,
+                        CumulativeTokens = cRec.CumulativeTokens,
+                        LastUsage = cRec.LastTotalTokens > 0
+                            ? new GeminiUsageMetadata(cRec.LastPromptTokens, cRec.LastCandidatesTokens, cRec.LastTotalTokens, 0, 0)
+                            : null,
+                        SavedMessages = new List<SavedChatMessageRecord>(cRec.Messages),
+                        History = ProjectWorkspaceStore.DeserializeHistoryFromDisk(cRec.HistoryJson)
+                    };
+
+                    session.Entries = RebuildVisualEntriesFromSavedMessages(session.SavedMessages);
+                    ownerProject.Conversations.Add(session);
+                    _chatSessions.Add(session);
+                }
+
+                foreach (var proj in _projects)
+                {
+                    if (proj.Conversations.Count == 0)
+                    {
+                        var initial = new ChatSessionItem
+                        {
+                            ProjectId = proj.Id,
+                            Title = "New Conversation",
+                            WorkingDirectory = proj.FolderPath
+                        };
+                        proj.Conversations.Add(initial);
+                        _chatSessions.Add(initial);
+                    }
+                    proj.CanDelete = _projects.Count > 1;
+                    proj.NotifyAll();
+                }
+
+                var targetSession = _chatSessions.FirstOrDefault(s => s.Id == snap.ActiveConversationId)
+                                    ?? _chatSessions.First();
+                ActivateSessionInternal(targetSession, savePrevious: false);
+                RefreshSidebarCounts();
+                return;
+            }
+
+            // Fresh workspace initialization with default Project + New Conversation
+            var defaultProject = new ProjectGroupItem
+            {
+                Name = "Основной проект",
+                FolderPath = _sandboxRoot,
+                IsExpanded = true,
+                IsActiveProject = true,
+                CanDelete = false
+            };
+            _projects.Add(defaultProject);
+            _activeProject = defaultProject;
+            CreateNewChatSession("New Conversation", defaultProject);
+        }
+        finally
+        {
+            _isRestoringWorkspace = false;
+        }
+    }
+
+    private List<ChatEntry> RebuildVisualEntriesFromSavedMessages(IReadOnlyList<SavedChatMessageRecord> messages)
+    {
+        var list = new List<ChatEntry>(messages.Count);
+        foreach (var msg in messages)
+        {
+            if (msg.Role == "user")
+            {
+                list.Add(BuildUserChatEntry(msg.MarkdownText, [], msg.TimeText));
+            }
+            else if (msg.Role == "compact")
+            {
+                list.Add(BuildCompactSummaryEntry(
+                    string.IsNullOrWhiteSpace(msg.Header) ? "⚡ Контекст диалога сжат (/compact)" : msg.Header,
+                    msg.MarkdownText,
+                    msg.TimeText));
+            }
+            else
+            {
+                list.Add(BuildAssistantChatEntry(
+                    msg.MarkdownText,
+                    string.IsNullOrWhiteSpace(msg.Header) ? "Assistant" : msg.Header,
+                    msg.TimeText));
+            }
+        }
+        return list;
+    }
+
+    internal void PersistWorkspaceToDisk()
+    {
+        if (_isRestoringWorkspace || _isCustomVaultForTests)
+            return;
+
+        try
+        {
+            SaveActiveSessionState();
+
+            var snap = new WorkspacePersistenceSnapshot
+            {
+                ActiveProjectId = _activeProject?.Id,
+                ActiveConversationId = _activeSession?.Id
+            };
+
+            foreach (var p in _projects)
+            {
+                snap.Projects.Add(new SavedProjectRecord
+                {
+                    Id = p.Id,
+                    Name = p.Name,
+                    FolderPath = p.FolderPath,
+                    IsExpanded = p.IsExpanded,
+                    CreatedAt = p.CreatedAt
+                });
+
+                foreach (var c in p.Conversations)
+                {
+                    snap.Conversations.Add(new SavedConversationRecord
+                    {
+                        Id = c.Id,
+                        ProjectId = p.Id,
+                        Title = c.Title,
+                        CreatedAt = c.CreatedAt,
+                        UpdatedAt = DateTime.Now,
+                        WorkingDirectory = c.WorkingDirectory,
+                        CompactedSummary = c.CompactedSummary,
+                        CumulativeTokens = c.CumulativeTokens,
+                        LastPromptTokens = c.LastUsage?.PromptTokens ?? 0,
+                        LastCandidatesTokens = c.LastUsage?.CandidatesTokens ?? 0,
+                        LastTotalTokens = c.LastUsage?.TotalTokens ?? 0,
+                        Messages = new List<SavedChatMessageRecord>(c.SavedMessages),
+                        HistoryJson = ProjectWorkspaceStore.SerializeHistoryForDisk(c.History)
+                    });
+                }
+            }
+
+            ProjectWorkspaceStore.SaveSnapshot(GetWorkspacePersistencePath(), snap);
+        }
+        catch
+        {
+            // Never disrupt UI on background persistence error
+        }
+    }
+
+    private void RefreshSidebarCounts()
+    {
+        foreach (var p in _projects)
+        {
+            p.IsActiveProject = (p == _activeProject);
+            p.CanDelete = _projects.Count > 1;
+            p.NotifyAll();
+        }
+
+        if (SidebarChatCountText is not null)
+        {
+            SidebarChatCountText.Text = _chatSessions.Count.ToString();
+        }
+    }
+
+    private void OnToggleNewProjectPanelClick(object sender, RoutedEventArgs e)
+    {
+        if (NewProjectPanel.Visibility == Visibility.Visible)
+        {
+            NewProjectPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        _pendingNewProjectFolder = null;
+        NewProjectNameBox.Text = $"Проект {_projects.Count + 1}";
+        NewProjectFolderHintText.Text = @"Авто-папка в AegisWorkspace\Projects";
+        NewProjectPanel.Visibility = Visibility.Visible;
+        NewProjectNameBox.Focus();
+        NewProjectNameBox.SelectAll();
+    }
+
+    private void OnCancelNewProjectClick(object sender, RoutedEventArgs e)
+    {
+        NewProjectPanel.Visibility = Visibility.Collapsed;
+        _pendingNewProjectFolder = null;
+    }
+
+    private void OnNewProjectNameKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            CreateProjectFromInlinePanel();
+        }
+        else if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            NewProjectPanel.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void OnPickNewProjectFolderClick(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFolderDialog
+        {
+            Title = "Выберите папку проекта",
+            InitialDirectory = Directory.Exists(_sandboxRoot)
+                ? _sandboxRoot
+                : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+        };
+
+        if (dlg.ShowDialog() == true)
+        {
+            try
+            {
+                _ = new SafeFileSandbox(dlg.FolderName);
+                _pendingNewProjectFolder = dlg.FolderName;
+                NewProjectFolderHintText.Text = dlg.FolderName;
+                if (string.IsNullOrWhiteSpace(NewProjectNameBox.Text) || NewProjectNameBox.Text.StartsWith("Проект "))
+                {
+                    string folderName = Path.GetFileName(dlg.FolderName.TrimEnd(Path.DirectorySeparatorChar));
+                    if (!string.IsNullOrWhiteSpace(folderName))
+                        NewProjectNameBox.Text = folderName;
+                }
+            }
+            catch (Exception ex)
+            {
+                AddStatusCard("ПАПКА ПРОЕКТА", LogRedactor.Redact(ex.Message), "#EF4444", "#261215", "#7F1D1D", "⛔");
+            }
+        }
+    }
+
+    private void OnConfirmCreateProjectClick(object sender, RoutedEventArgs e) =>
+        CreateProjectFromInlinePanel();
+
+    private void CreateProjectFromInlinePanel()
+    {
+        string name = NewProjectNameBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            name = $"Проект {_projects.Count + 1}";
+        }
+
+        string baseDocsWorkspace = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            "AegisWorkspace");
+
+        string folderPath = _pendingNewProjectFolder ?? Path.Combine(
+            baseDocsWorkspace,
+            "Projects",
+            ProjectWorkspaceStore.BuildSafeProjectFolderName(name));
+
+        try
+        {
+            Directory.CreateDirectory(folderPath);
+            _ = new SafeFileSandbox(folderPath);
+        }
+        catch
+        {
+            folderPath = baseDocsWorkspace;
+            Directory.CreateDirectory(folderPath);
+        }
+
+        var project = new ProjectGroupItem
+        {
+            Name = name,
+            FolderPath = folderPath,
+            IsExpanded = true
+        };
+
+        _projects.Insert(0, project);
+        NewProjectPanel.Visibility = Visibility.Collapsed;
+        _pendingNewProjectFolder = null;
+
+        CreateNewChatSession("New Conversation", project);
+    }
+
+    private void OnProjectHeaderClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject dep)
+        {
+            DependencyObject? cur = dep;
+            while (cur is not null && cur != sender)
+            {
+                if (cur is Button) return;
+                cur = VisualTreeHelper.GetParent(cur);
+            }
+        }
+
+        if (sender is FrameworkElement { DataContext: ProjectGroupItem project })
+        {
+            if (_activeProject == project)
+            {
+                project.IsExpanded = !project.IsExpanded;
+            }
+            else
+            {
+                project.IsExpanded = true;
+                if (project.Conversations.Count > 0)
+                {
+                    SwitchToChatSession(project.Conversations[0]);
+                }
+                else
+                {
+                    CreateNewChatSession("New Conversation", project);
+                }
+            }
+            RefreshSidebarCounts();
+            PersistWorkspaceToDisk();
+        }
+    }
+
+    private void OnNewConversationInProjectClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: ProjectGroupItem project })
+        {
+            project.IsExpanded = true;
+            CreateNewChatSession("New Conversation", project);
+        }
+    }
+
+    private void OnDeleteProjectClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: ProjectGroupItem project } && _projects.Count > 1)
+        {
+            bool wasActiveProj = (_activeProject == project);
+            foreach (var conv in project.Conversations.ToList())
+            {
+                _chatSessions.Remove(conv);
+            }
+            _projects.Remove(project);
+
+            if (wasActiveProj)
+            {
+                var nextProj = _projects[0];
+                nextProj.IsExpanded = true;
+                if (nextProj.Conversations.Count == 0)
+                {
+                    CreateNewChatSession("New Conversation", nextProj);
+                }
+                else
+                {
+                    SwitchToChatSession(nextProj.Conversations[0]);
+                }
+            }
+
+            RefreshSidebarCounts();
+            PersistWorkspaceToDisk();
+        }
+    }
+
+    private void CreateNewChatSession(string? title = null, ProjectGroupItem? targetProject = null)
     {
         SaveActiveSessionState();
+
+        var project = targetProject ?? _activeProject ?? _projects.FirstOrDefault();
+        if (project is null)
+        {
+            project = new ProjectGroupItem
+            {
+                Name = "Основной проект",
+                FolderPath = _sandboxRoot,
+                IsExpanded = true
+            };
+            _projects.Add(project);
+        }
+
+        project.IsExpanded = true;
+        _activeProject = project;
+        _sandboxRoot = project.FolderPath;
+        try { Directory.CreateDirectory(_sandboxRoot); } catch { }
+        if (SandboxPathText is not null) SandboxPathText.Text = _sandboxRoot;
+        UpdateSidebarDirectoryUi();
 
         _history.Clear();
         _chatEntries.Clear();
@@ -2451,20 +2831,22 @@ public partial class MainWindow : Window
         UpdateUsageUi();
         CloseAllPopups();
 
-        string sessionTitle = title ?? $"Чат {_chatSessions.Count + 1}";
+        string sessionTitle = title ?? "New Conversation";
         var newSession = new ChatSessionItem
         {
+            ProjectId = project.Id,
             Title = sessionTitle,
-            WorkingDirectory = _sandboxRoot,
+            WorkingDirectory = project.FolderPath,
             IsActive = true
         };
 
         foreach (var s in _chatSessions) s.IsActive = false;
+        project.Conversations.Insert(0, newSession);
         _chatSessions.Insert(0, newSession);
         _activeSession = newSession;
 
-        if (SidebarChatCountText is not null)
-            SidebarChatCountText.Text = _chatSessions.Count.ToString();
+        RefreshSidebarCounts();
+        PersistWorkspaceToDisk();
     }
 
     private void SaveActiveSessionState()
@@ -2480,6 +2862,16 @@ public partial class MainWindow : Window
 
     private void OnChatSessionCardClick(object sender, MouseButtonEventArgs e)
     {
+        if (e.OriginalSource is DependencyObject dep)
+        {
+            DependencyObject? cur = dep;
+            while (cur is not null && cur != sender)
+            {
+                if (cur is Button) return;
+                cur = VisualTreeHelper.GetParent(cur);
+            }
+        }
+
         if (sender is FrameworkElement { DataContext: ChatSessionItem session })
         {
             SwitchToChatSession(session);
@@ -2489,11 +2881,35 @@ public partial class MainWindow : Window
     private void SwitchToChatSession(ChatSessionItem session)
     {
         if (_activeSession == session) return;
+        ActivateSessionInternal(session, savePrevious: true);
+        RefreshSidebarCounts();
+        PersistWorkspaceToDisk();
+    }
 
-        SaveActiveSessionState();
+    private void ActivateSessionInternal(ChatSessionItem session, bool savePrevious)
+    {
+        if (savePrevious)
+        {
+            SaveActiveSessionState();
+        }
 
         foreach (var s in _chatSessions) s.IsActive = (s == session);
         _activeSession = session;
+
+        var ownerProj = _projects.FirstOrDefault(p => p.Id == session.ProjectId) ?? _projects.FirstOrDefault();
+        if (ownerProj is not null)
+        {
+            _activeProject = ownerProj;
+            ownerProj.IsExpanded = true;
+            string dir = !string.IsNullOrWhiteSpace(session.WorkingDirectory) ? session.WorkingDirectory : ownerProj.FolderPath;
+            if (!string.IsNullOrWhiteSpace(dir))
+            {
+                _sandboxRoot = dir;
+                try { Directory.CreateDirectory(_sandboxRoot); } catch { }
+                if (SandboxPathText is not null) SandboxPathText.Text = _sandboxRoot;
+                UpdateSidebarDirectoryUi();
+            }
+        }
 
         _chatEntries.Clear();
         foreach (var entry in session.Entries)
@@ -2519,31 +2935,46 @@ public partial class MainWindow : Window
     private void DeleteChatSession(ChatSessionItem session)
     {
         bool wasActive = session.IsActive;
+        var ownerProj = _projects.FirstOrDefault(p => p.Id == session.ProjectId);
+        ownerProj?.Conversations.Remove(session);
         _chatSessions.Remove(session);
+
+        if (ownerProj is not null && ownerProj.Conversations.Count == 0)
+        {
+            CreateNewChatSession("New Conversation", ownerProj);
+            return;
+        }
 
         if (_chatSessions.Count == 0)
         {
-            CreateNewChatSession("Диалог 1");
+            CreateNewChatSession("New Conversation");
             return;
         }
 
         if (wasActive)
         {
-            SwitchToChatSession(_chatSessions[0]);
+            var nextTarget = ownerProj?.Conversations.FirstOrDefault() ?? _chatSessions[0];
+            ActivateSessionInternal(nextTarget, savePrevious: false);
         }
 
-        if (SidebarChatCountText is not null)
-            SidebarChatCountText.Text = _chatSessions.Count.ToString();
+        RefreshSidebarCounts();
+        PersistWorkspaceToDisk();
     }
 
     private void UpdateSidebarDirectoryUi()
     {
         if (SidebarDirectoryText is null) return;
-        string dirName = Path.GetFileName(_sandboxRoot);
+        string dirName = Path.GetFileName(_sandboxRoot.TrimEnd(Path.DirectorySeparatorChar));
         if (string.IsNullOrWhiteSpace(dirName))
             dirName = _sandboxRoot;
         SidebarDirectoryText.Text = dirName;
-        SidebarDirectoryText.ToolTip = $"Подключенная папка песочницы:\n{_sandboxRoot}";
+        SidebarDirectoryText.ToolTip = $"Папка активного проекта ({_activeProject?.Name ?? "Проект"}):\n{_sandboxRoot}";
+        if (SidebarProjectLabelText is not null)
+        {
+            SidebarProjectLabelText.Text = _activeProject is not null
+                ? $"Проект: {_activeProject.Name}"
+                : "Папка проекта";
+        }
     }
 
     private void OnExportReportClick(object sender, RoutedEventArgs e) => ExportSessionReport();
@@ -2637,11 +3068,20 @@ public partial class MainWindow : Window
                 _ = new SafeFileSandbox(dlg.FolderName);
                 _sandboxRoot = dlg.FolderName;
                 SandboxPathText.Text = _sandboxRoot;
-                UpdateSidebarDirectoryUi();
+                if (_activeProject is not null)
+                {
+                    _activeProject.FolderPath = _sandboxRoot;
+                    foreach (var conv in _activeProject.Conversations)
+                    {
+                        conv.WorkingDirectory = _sandboxRoot;
+                    }
+                }
                 if (_activeSession is not null)
                 {
                     _activeSession.WorkingDirectory = _sandboxRoot;
                 }
+                UpdateSidebarDirectoryUi();
+                PersistWorkspaceToDisk();
             }
             catch (Exception ex)
             {
@@ -2740,10 +3180,6 @@ public partial class MainWindow : Window
                 {
                     await ExecutePromptAsync();
                 }
-            }
-            else if (transcript is not null)
-            {
-                AddStatusCard("ГОЛОС", "Речь не распознана (тишина).", "#8B94A6", "#14171F", "#262C38", "🎙");
             }
         }
         catch (GeminiApiException ex) when (ex.StatusCode == 404)
@@ -2948,10 +3384,6 @@ public partial class MainWindow : Window
                 _voiceCapture.ContinuousMode = true;
                 _voiceCapture.StartRecording();
                 UpdateLiveVoiceUi(isListening: true, isSpeaking: false);
-                AddStatusCard(
-                    "LIVE ГОЛОС ВКЛЮЧЕН",
-                    "Режим непрерывного голосового управления активен. Говорите команды свободно (автопауза 1.2 с) — агент сам слушает и выполняет действия на экране. Для переключения: Alt+V или Ctrl+Alt+V.",
-                    "#10B981", "#092218", "#064E3B", "🎙");
             }
             catch (Exception ex)
             {
@@ -2974,7 +3406,6 @@ public partial class MainWindow : Window
 
             _voiceCapture.ContinuousMode = false;
             UpdateLiveVoiceUi(isListening: false, isSpeaking: false);
-            AddStatusCard("LIVE ГОЛОС ПРИОСТАНОВЛЕН", "Режим непрерывного прослушивания отключен.", "#8B94A6", "#14171F", "#262C38", "⏸");
         }
 
         SaveAppSettings();
@@ -3352,10 +3783,147 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void OnCompactChatClick(object sender, RoutedEventArgs e) =>
+        await CompactActiveSessionAsync(customFocus: null);
+
+    internal async Task CompactActiveSessionAsync(string? customFocus = null)
+    {
+        if (_runCts is not null) return;
+        CloseAllPopups();
+
+        if (_activeSession is null || (_history.Count == 0 && _activeSession.SavedMessages.Count == 0))
+        {
+            return;
+        }
+
+        _runCts = new CancellationTokenSource();
+        RunButton.Visibility = Visibility.Collapsed;
+        StopButton.Visibility = Visibility.Visible;
+        AgentRunningLabel.Text = "⚡ Сжимаю контекст диалога (/compact)...";
+        AgentRunningPill.Visibility = Visibility.Visible;
+
+        try
+        {
+            var activeModel = _activeModel;
+            Func<string, CancellationToken, Task<string?>>? summarizer = null;
+
+            if (activeModel is not null && !activeModel.Secret.IsDisposed)
+            {
+                summarizer = async (summaryPrompt, ct) =>
+                {
+                    var reqHistory = new List<JsonNode>
+                    {
+                        new JsonObject
+                        {
+                            ["role"] = "user",
+                            ["parts"] = new JsonArray { new JsonObject { ["text"] = summaryPrompt } }
+                        }
+                    };
+
+                    if (activeModel.Provider == AiProviderKind.GoogleGemini)
+                    {
+                        var payload = new JsonObject
+                        {
+                            ["contents"] = new JsonArray { reqHistory[0].DeepClone() },
+                            ["generationConfig"] = new JsonObject
+                            {
+                                ["temperature"] = 0.2,
+                                ["maxOutputTokens"] = 1024
+                            }
+                        };
+                        var resp = await _apiClient.GenerateContentAsync(activeModel.Secret, activeModel.ModelId, payload, ct);
+                        return resp.Text;
+                    }
+                    else
+                    {
+                        var opts = new GeminiRequestOptions(
+                            Model: activeModel.ModelId,
+                            ThinkingLevel: "LOW",
+                            ToolMode: ComputerUseToolMode.FunctionCallingFallback,
+                            EnableComputerUse: false,
+                            EnableFileCreation: false,
+                            Provider: activeModel.Provider);
+                        var resp = await _multiProvider.SendTurnAsync(
+                            activeModel.Secret,
+                            reqHistory,
+                            opts,
+                            "Ты модуль сжатия контекста /compact. Создай точную, компактную сводку памяти диалога на русском языке.",
+                            ct);
+                        return resp.Text;
+                    }
+                };
+            }
+
+            ChatCompactionResult compacted = await ChatContextCompactor.CompactAsync(
+                _activeSession.SavedMessages,
+                _history,
+                _activeSession.CompactedSummary,
+                customFocus,
+                _lastUsage?.TotalTokens,
+                summarizer,
+                _runCts.Token);
+
+            _history.Clear();
+            _history.AddRange(compacted.CompactedHistory);
+
+            _activeSession.CompactedSummary = compacted.SummaryText;
+            _lastUsage = new GeminiUsageMetadata(compacted.NewTokensEstimate, 0, compacted.NewTokensEstimate, 0, 0);
+            UpdateUsageUi();
+
+            string header = $"⚡ Контекст диалога сжат (/compact)  •  {compacted.PreviousTokensEstimate:N0} → {compacted.NewTokensEstimate:N0} токенов";
+            string timeNow = DateTime.Now.ToString("HH:mm");
+
+            // Keep visual chat compact and clean: replace old expanded turns with the expandable memory summary + last user/assistant pair if present
+            var recentMessages = _activeSession.SavedMessages
+                .Where(m => m.Role is "user" or "assistant")
+                .TakeLast(2)
+                .ToList();
+
+            _activeSession.SavedMessages.Clear();
+            _activeSession.SavedMessages.Add(new SavedChatMessageRecord
+            {
+                Role = "compact",
+                Header = header,
+                MarkdownText = compacted.SummaryText,
+                TimeText = timeNow
+            });
+            _activeSession.SavedMessages.AddRange(recentMessages);
+
+            _chatEntries.Clear();
+            foreach (var rebuilt in RebuildVisualEntriesFromSavedMessages(_activeSession.SavedMessages))
+            {
+                _chatEntries.Add(rebuilt);
+            }
+
+            SaveActiveSessionState();
+            PersistWorkspaceToDisk();
+            ChatScroll.ScrollToEnd();
+        }
+        finally
+        {
+            _runCts?.Dispose();
+            _runCts = null;
+            AgentRunningPill.Visibility = Visibility.Collapsed;
+            RunButton.Visibility = Visibility.Visible;
+            StopButton.Visibility = Visibility.Collapsed;
+        }
+    }
+
     internal async Task ExecutePromptAsync(FailedPromptRetryData? retryData = null, bool allowAutoFailover = true)
     {
         if (_runCts is not null) return;
         CloseAllPopups();
+
+        string rawInput = retryData is not null ? retryData.Prompt.Trim() : PromptBox.Text.Trim();
+        if (retryData is null &&
+            (string.Equals(rawInput, "/compact", StringComparison.OrdinalIgnoreCase) ||
+             rawInput.StartsWith("/compact ", StringComparison.OrdinalIgnoreCase)))
+        {
+            string? focus = rawInput.Length > 8 ? rawInput[8..].Trim() : null;
+            PromptBox.Clear();
+            await CompactActiveSessionAsync(focus);
+            return;
+        }
 
         if (_activeModel is null || _activeModel.Secret.IsDisposed)
         {
@@ -3377,7 +3945,11 @@ public partial class MainWindow : Window
 
         _lastSubmittedPrompt = new FailedPromptRetryData(prompt, attachmentsSnapshot, userThumbs);
 
-        if (_activeSession is not null && (_activeSession.Title.StartsWith("Чат ") || _activeSession.Title.StartsWith("Диалог ") || _activeSession.Title == "Новый диалог"))
+        if (_activeSession is not null &&
+            (_activeSession.Title.StartsWith("Чат ") ||
+             _activeSession.Title.StartsWith("Диалог ") ||
+             _activeSession.Title == "Новый диалог" ||
+             _activeSession.Title == "New Conversation"))
         {
             if (!string.IsNullOrWhiteSpace(prompt))
             {
@@ -3518,10 +4090,7 @@ public partial class MainWindow : Window
                         UpdateUsageUi();
                         SaveAppSettings();
 
-                        AddStatusCard(
-                            "АВТО-ПЕРЕКЛЮЧЕНИЕ МОДЕЛИ",
-                            $"Модель «{timedOutModel.DisplayName}» не ответила за 45 сек → автоматически переключено на быструю рабочую модель «{nextOnTimeout.DisplayName}» ({AiProviderCatalog.GetProviderDisplayName(nextOnTimeout.Provider)}).",
-                            "#38BDF8", "#0A1B2A", "#1E3A5F", "⚡");
+                        AgentRunningLabel.Text = $"⚡ Переключено на {nextOnTimeout.DisplayName} — выполняю...";
                         continue;
                     }
 
@@ -3597,18 +4166,7 @@ public partial class MainWindow : Window
                         UpdateUsageUi();
                         SaveAppSettings();
 
-                        string reasonTag = ex.StatusCode switch
-                        {
-                            429 => "лимит токенов/запросов HTTP 429",
-                            404 => "модель недоступна HTTP 404",
-                            400 => "несовместимая модальность HTTP 400",
-                            _ => $"сервер перегружен HTTP {ex.StatusCode}"
-                        };
-
-                        AddStatusCard(
-                            "АВТО-ПЕРЕКЛЮЧЕНИЕ МОДЕЛИ",
-                            $"Модель «{failedModel.DisplayName}» ({reasonTag}) → автоматически переключено на рабочую модель «{nextFailover.DisplayName}» ({AiProviderCatalog.GetProviderDisplayName(nextFailover.Provider)}).",
-                            "#38BDF8", "#0A1B2A", "#1E3A5F", "⚡");
+                        AgentRunningLabel.Text = $"⚡ Переключено на {nextFailover.DisplayName} — выполняю...";
                         continue;
                     }
 
@@ -3674,6 +4232,7 @@ public partial class MainWindow : Window
             AgentRunningPill.Visibility = Visibility.Collapsed;
             RunButton.Visibility = Visibility.Visible;
             StopButton.Visibility = Visibility.Collapsed;
+            PersistWorkspaceToDisk();
         }
     }
 
@@ -3987,7 +4546,8 @@ public partial class MainWindow : Window
                 break;
 
             case AgentEventKind.ModelReasoning:
-                AddReasoningEntry(ev.Message);
+                // Keep chat free of intermediate per-step reasoning boxes; surface subtle status pill only
+                AgentRunningLabel.Text = "Модель продумывает шаг...";
                 break;
 
             case AgentEventKind.ModelThoughtOrText:
@@ -3995,13 +4555,13 @@ public partial class MainWindow : Window
                 break;
 
             case AgentEventKind.ActionExecuted:
-                // Keep chat clean without technical "Clicked at (x, y)" coordinate logs; show only subtle live status
+                // Keep chat clean without technical coordinate logs; show only subtle live status
                 AgentRunningLabel.Text = "Выполняю действие на экране...";
                 break;
 
             case AgentEventKind.FileCreated:
                 _createdFiles.Insert(0, new CreatedFileViewItem(ev.Message, ev.Detail ?? ev.Message));
-                AddStatusCard("ФАЙЛ СОЗДАН", $"{ev.Message}\n{ev.Detail}", "#34D399", "#0E2019", "#164E3A", "📄");
+                AgentRunningLabel.Text = $"📄 Создан файл: {ev.Message}";
                 break;
 
             case AgentEventKind.ActionBlocked:
@@ -4014,11 +4574,8 @@ public partial class MainWindow : Window
                 break;
 
             case AgentEventKind.Progress:
-                AgentRunningLabel.Text = ev.Message;
-                break;
-
             case AgentEventKind.Info:
-                AddStatusCard("СИСТЕМА", ev.Message, "#8B94A6", "#11141B", "#222733", "ℹ");
+                AgentRunningLabel.Text = ev.Message;
                 break;
         }
     }
@@ -4028,11 +4585,29 @@ public partial class MainWindow : Window
     private void AddUserMessage(string promptText, List<ImageSource> thumbnails)
     {
         string text = string.IsNullOrWhiteSpace(promptText) ? $"[Прикреплено файлов: {thumbnails.Count}]" : promptText;
+        string timeText = DateTime.Now.ToString("HH:mm");
+        _chatEntries.Add(BuildUserChatEntry(text, thumbnails, timeText));
+        if (_activeSession is not null)
+        {
+            _activeSession.SavedMessages.Add(new SavedChatMessageRecord
+            {
+                Role = "user",
+                Header = "Вы",
+                MarkdownText = text,
+                TimeText = timeText
+            });
+            _activeSession.NotifyAll();
+        }
+        ChatScroll.ScrollToEnd();
+    }
+
+    private static ChatEntry BuildUserChatEntry(string text, List<ImageSource> thumbnails, string timeText)
+    {
         UIElement visual = MarkdownChatRenderer.BuildUserMessage(text);
-        _chatEntries.Add(new ChatEntry(
+        return new ChatEntry(
             Header: "Вы",
             IconBadge: "👤",
-            TimeText: DateTime.Now.ToString("HH:mm"),
+            TimeText: timeText,
             HeaderBrush: BrushFromHex("#7DD3FC"),
             CardBackground: BrushFromHex("#171C26"),
             CardBorder: BrushFromHex("#283142"),
@@ -4044,18 +4619,35 @@ public partial class MainWindow : Window
             RichVisual: visual,
             MessageImages: thumbnails,
             CardHorizontalAlignment: HorizontalAlignment.Right,
-            CardMaxWidth: 720));
-        ChatScroll.ScrollToEnd();
+            CardMaxWidth: 720);
     }
 
     private void AddAssistantMessage(string markdownText)
     {
-        UIElement visual = MarkdownChatRenderer.BuildRichMessage(markdownText);
         string headerName = _activeModel?.DisplayName ?? "Assistant";
-        _chatEntries.Add(new ChatEntry(
+        string timeText = DateTime.Now.ToString("HH:mm");
+        _chatEntries.Add(BuildAssistantChatEntry(markdownText, headerName, timeText));
+        if (_activeSession is not null)
+        {
+            _activeSession.SavedMessages.Add(new SavedChatMessageRecord
+            {
+                Role = "assistant",
+                Header = headerName,
+                MarkdownText = markdownText,
+                TimeText = timeText
+            });
+            _activeSession.NotifyAll();
+        }
+        ChatScroll.ScrollToEnd();
+    }
+
+    private static ChatEntry BuildAssistantChatEntry(string markdownText, string headerName, string timeText)
+    {
+        UIElement visual = MarkdownChatRenderer.BuildRichMessage(markdownText);
+        return new ChatEntry(
             Header: headerName,
             IconBadge: "✨",
-            TimeText: DateTime.Now.ToString("HH:mm"),
+            TimeText: timeText,
             HeaderBrush: BrushFromHex("#E2E8F0"),
             CardBackground: Brushes.Transparent,
             CardBorder: Brushes.Transparent,
@@ -4067,8 +4659,45 @@ public partial class MainWindow : Window
             RichVisual: visual,
             MessageImages: [],
             CardHorizontalAlignment: HorizontalAlignment.Left,
-            CardMaxWidth: 860));
-        ChatScroll.ScrollToEnd();
+            CardMaxWidth: 860);
+    }
+
+    private static ChatEntry BuildCompactSummaryEntry(string headerText, string summaryMarkdown, string timeText)
+    {
+        var expander = new Expander
+        {
+            Header = headerText,
+            Foreground = BrushFromHex("#7DD3FC"),
+            FontSize = 12,
+            FontWeight = FontWeights.Medium,
+            IsExpanded = false,
+            Cursor = Cursors.Hand,
+            Content = new Border
+            {
+                Margin = new Thickness(0, 8, 0, 2),
+                Padding = new Thickness(12, 8, 12, 8),
+                Background = BrushFromHex("#0D131E"),
+                BorderBrush = BrushFromHex("#1E3A5F"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Child = MarkdownChatRenderer.BuildRichMessage(summaryMarkdown)
+            }
+        };
+
+        return new ChatEntry(
+            Header: string.Empty,
+            IconBadge: string.Empty,
+            TimeText: timeText,
+            HeaderBrush: Brushes.Transparent,
+            CardBackground: BrushFromHex("#0F1724"),
+            CardBorder: BrushFromHex("#1D3557"),
+            CardBorderThickness: new Thickness(3, 1, 1, 1),
+            CardCornerRadius: new CornerRadius(10),
+            CardPadding: new Thickness(12, 7, 12, 7),
+            CardMargin: new Thickness(0, 2, 0, 10),
+            HeaderVisibility: Visibility.Collapsed,
+            RichVisual: expander,
+            MessageImages: []);
     }
 
     private void AddReasoningEntry(string thoughtText)
@@ -4328,10 +4957,80 @@ public partial class MainWindow : Window
         public Visibility HasMessageImages => MessageImages.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    public sealed class ProjectGroupItem : INotifyPropertyChanged
+    {
+        public string Id { get; set; } = Guid.NewGuid().ToString("N");
+        private string _name = "Основной проект";
+        public string Name
+        {
+            get => _name;
+            set { _name = value; OnPropertyChanged(nameof(Name)); }
+        }
+
+        public string FolderPath { get; set; } = string.Empty;
+        public DateTime CreatedAt { get; set; } = DateTime.Now;
+        public ObservableCollection<ChatSessionItem> Conversations { get; } = [];
+
+        private bool _isExpanded = true;
+        public bool IsExpanded
+        {
+            get => _isExpanded;
+            set
+            {
+                _isExpanded = value;
+                OnPropertyChanged(nameof(IsExpanded));
+                OnPropertyChanged(nameof(ExpandGlyph));
+                OnPropertyChanged(nameof(ChildrenVisibility));
+            }
+        }
+
+        private bool _isActiveProject;
+        public bool IsActiveProject
+        {
+            get => _isActiveProject;
+            set
+            {
+                _isActiveProject = value;
+                OnPropertyChanged(nameof(IsActiveProject));
+                OnPropertyChanged(nameof(HeaderBackground));
+                OnPropertyChanged(nameof(HeaderBorder));
+                OnPropertyChanged(nameof(TitleBrush));
+            }
+        }
+
+        private bool _canDelete;
+        public bool CanDelete
+        {
+            get => _canDelete;
+            set
+            {
+                _canDelete = value;
+                OnPropertyChanged(nameof(CanDelete));
+                OnPropertyChanged(nameof(CanDeleteVisibility));
+            }
+        }
+
+        public string ExpandGlyph => IsExpanded ? "▾" : "▸";
+        public Visibility ChildrenVisibility => IsExpanded ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility CanDeleteVisibility => CanDelete ? Visibility.Visible : Visibility.Collapsed;
+        public string ConversationCountText => Conversations.Count.ToString();
+        public Brush HeaderBackground => IsActiveProject ? BrushFromHex("#141C2B") : BrushFromHex("#11141B");
+        public Brush HeaderBorder => IsActiveProject ? BrushFromHex("#243B61") : BrushFromHex("#1D2330");
+        public Brush TitleBrush => IsActiveProject ? BrushFromHex("#F8FAFC") : BrushFromHex("#CBD5E1");
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+        public void OnPropertyChanged(string prop) =>
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(prop));
+
+        public void NotifyAll() =>
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
+    }
+
     public sealed class ChatSessionItem : INotifyPropertyChanged
     {
         public string Id { get; set; } = Guid.NewGuid().ToString("N");
-        private string _title = "Новый диалог";
+        public string ProjectId { get; set; } = string.Empty;
+        private string _title = "New Conversation";
         public string Title
         {
             get => _title;
@@ -4340,6 +5039,8 @@ public partial class MainWindow : Window
 
         public DateTime CreatedAt { get; set; } = DateTime.Now;
         public string WorkingDirectory { get; set; } = string.Empty;
+        public string? CompactedSummary { get; set; }
+        public List<SavedChatMessageRecord> SavedMessages { get; set; } = [];
         public List<ChatEntry> Entries { get; set; } = [];
         public List<JsonNode> History { get; set; } = [];
         public GeminiUsageMetadata? LastUsage { get; set; }
@@ -4363,9 +5064,15 @@ public partial class MainWindow : Window
             ? CreatedAt.ToString("HH:mm")
             : CreatedAt.ToString("dd.MM HH:mm");
 
-        public string MessageCountText => Entries.Count == 0
-            ? "Пустой чат"
-            : $"{Entries.Count} сообщ.";
+        public string MessageCountText
+        {
+            get
+            {
+                int msgCount = SavedMessages.Count > 0 ? SavedMessages.Count(m => m.Role != "compact") : Entries.Count;
+                string prefix = !string.IsNullOrWhiteSpace(CompactedSummary) ? "⚡ " : string.Empty;
+                return msgCount == 0 ? $"{prefix}Пустой чат" : $"{prefix}{msgCount} сообщ.";
+            }
+        }
 
         public Brush BackgroundBrush => IsActive ? BrushFromHex("#161F2E") : BrushFromHex("#10141D");
         public Brush BorderBrush => IsActive ? BrushFromHex("#2563EB") : BrushFromHex("#1C2433");
