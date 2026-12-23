@@ -15,7 +15,7 @@ public sealed class ComputerUseAgent
 
         CORE RULES:
         0. DO EXCLUSIVELY WHAT THE USER ASKED: Execute STRICTLY and ONLY the exact task requested by the user—nothing extra. Never open unrelated folders/apps, never explore menus on your own, never perform unrequested clicks, and STOP IMMEDIATELY as soon as the requested goal is achieved.
-        1. STRICT SCREEN FOCUS: Analyze strictly what is visually present on the screen in the provided screenshot. Never invent off-screen elements.
+        1. LIVE SCREEN VISION (SCREENSHOT + LIVE DOM/UI MAP): You ALWAYS have live visibility of the user's screen—provided either as an attached screenshot image, a `[Live Windows & Browser DOM Screen Map]` listing every visible window, browser button, link, input field, radio option, checkbox, and text with exact `[0..1000]` `(x, y)` coordinates, or BOTH. NEVER claim that you cannot see the screen and NEVER click at random: always read the screenshot and/or the `[Live Windows & Browser DOM Screen Map]` coordinates to target elements accurately!
         2. DIRECT WEBSITE NAVIGATION (NO EXPLORER / NO TASKBAR HUNTING): Whenever the user asks to open, visit, or search a website (e.g. "зайди на YouTube", "открой Google", "найди на YouTube ..."), ALWAYS call `navigate` directly with the exact `https://...` URL (for example `https://www.youtube.com` or `https://www.youtube.com/results?search_query=...`). NEVER open File Explorer (Проводник), NEVER rummage through desktop folders, NEVER guess taskbar icon positions, and NEVER click random browser bookmarks to reach a site!
         3. STOP IMMEDIATELY WHEN DONE & RESPECT USER CLOSING WINDOWS: Once `navigate` succeeds and opens the requested website (or once the requested action is done), if the user's request was simply to open/visit that site, STOP IMMEDIATELY without calling any more tools and reply briefly in Russian. If the user closes a browser tab or window after you opened it, NEVER open a new tab or re-open the site again!
         4. FAST & DIRECT COMPUTER USE: Control mouse, scroll wheel, and keyboard directly using: navigate, click_at, right_click_at, double_click_at, scroll_at, scroll_document, type_text_at, key_combination, drag_and_drop. NEVER call hover_at or move_cursor before click_at or type_text_at. Use scroll_at or scroll_document (direction: 'down'/'up', magnitude: 5) whenever options or buttons are below the visible area.
@@ -111,11 +111,11 @@ public sealed class ComputerUseAgent
             ["parts"] = userParts
         });
 
-        ComputerUseToolMode activeMode = options.ToolMode == ComputerUseToolMode.Auto &&
-                                         options.Provider == AiProviderKind.GoogleGemini &&
-                                         IsKnownFunctionCallingOnlyModel(options.Model)
+        ComputerUseToolMode activeMode = options.Provider != AiProviderKind.GoogleGemini
             ? ComputerUseToolMode.FunctionCallingFallback
-            : options.ToolMode;
+            : (options.ToolMode == ComputerUseToolMode.Auto && IsKnownFunctionCallingOnlyModel(options.Model)
+                ? ComputerUseToolMode.FunctionCallingFallback
+                : options.ToolMode);
         LastEffectiveToolMode = activeMode;
         bool includeThinking = SupportsGeminiThinkingConfig(options.Model);
         int stepCount = 0;

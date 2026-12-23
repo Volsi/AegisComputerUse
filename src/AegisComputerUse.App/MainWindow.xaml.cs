@@ -358,17 +358,32 @@ public partial class MainWindow : Window
         var googleSource = _configuredModels.FirstOrDefault(m => m.Provider == AiProviderKind.GoogleGemini && m.SavedInVault && !m.Secret.IsDisposed);
         if (googleSource is not null)
         {
+            // Remove OpenRouter's rate-limited shared google/gemma-*:free duplicates when user has their own working direct Google key!
+            for (int i = _configuredModels.Count - 1; i >= 0; i--)
+            {
+                var m = _configuredModels[i];
+                if (m.Provider == AiProviderKind.OpenRouter &&
+                    m.ModelId.StartsWith("google/gemma-", StringComparison.OrdinalIgnoreCase) &&
+                    m.ModelId.EndsWith(":free", StringComparison.OrdinalIgnoreCase))
+                {
+                    m.Dispose();
+                    _configuredModels.RemoveAt(i);
+                    changed = true;
+                }
+            }
+
             (string Id, string Name)[] essentialGoogle =
             [
-                ("gemini-flash-lite-latest", "Gemini Flash-Lite"),
                 ("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"),
-                ("gemini-3.1-flash-lite-preview", "Gemini 3.1 Flash-Lite"),
+                ("gemini-3.1-flash-lite-preview", "Gemini 3.1 Flash-Lite Preview"),
+                ("gemini-3.1-flash-lite", "Gemini 3.1 Flash-Lite"),
+                ("gemini-flash-lite-latest", "Gemini Flash-Lite"),
                 ("gemini-helium", "Gemini Helium"),
                 ("gemini-4-helium", "Gemini 4 Helium"),
                 ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
-                ("gemma-4-31b-it", "Gemma 4 31B (Google Direct)"),
+                ("gemini-robotics-er-2-preview", "Gemini Robotics ER 2"),
                 ("gemma-4-26b-a4b-it", "Gemma 4 26B A4B (Google Direct)"),
-                ("gemini-robotics-er-2-preview", "Gemini Robotics ER 2")
+                ("gemini-3-flash-preview", "Gemini 3 Flash")
             ];
 
             foreach (var (id, name) in essentialGoogle)
@@ -4082,6 +4097,41 @@ public partial class MainWindow : Window
                 {
                     RollbackFailedHistory();
                     _lastFailedPrompt = new FailedPromptRetryData(prompt, attachmentsSnapshot, userThumbs);
+
+                    // Special same-family Gemma bridge: if user picked OpenRouter's shared google/gemma-*:free (which hits OpenRouter upstream 429)
+                    // and has their own Google AI Studio key, execute Gemma 4 26B A4B directly via their personal Google key without switching to Gemini!
+                    if (_actionsExecutedInCurrentAttempt == 0 &&
+                        ex.StatusCode is 404 or 429 or 503 &&
+                        currentModel.Provider == AiProviderKind.OpenRouter &&
+                        currentModel.ModelId.Contains("gemma", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var directGemma = _configuredModels.FirstOrDefault(m =>
+                            m.Provider == AiProviderKind.GoogleGemini &&
+                            string.Equals(m.ModelId, "gemma-4-26b-a4b-it", StringComparison.OrdinalIgnoreCase) &&
+                            !m.Secret.IsDisposed);
+
+                        if (directGemma is null)
+                        {
+                            var anyGoogle = _configuredModels.FirstOrDefault(m => m.Provider == AiProviderKind.GoogleGemini && !m.Secret.IsDisposed);
+                            if (anyGoogle is not null)
+                            {
+                                directGemma = EnsureOrActivateModelFromExistingGoogleKey(anyGoogle, "gemma-4-26b-a4b-it", "Gemma 4 26B A4B (Google Direct)");
+                            }
+                        }
+
+                        if (directGemma is not null && !triedModelKeys.Contains(BuildModelKey(directGemma)))
+                        {
+                            _activeModel = directGemma;
+                            currentModel = directGemma;
+                            if (maxFailoverHops < 1) maxFailoverHops = 1;
+                            RefreshConfiguredModelsUi();
+                            RefreshUnifiedSelectorUi();
+                            UpdateUsageUi();
+                            SaveAppSettings();
+                            AgentRunningLabel.Text = "Gemma 4 26B A4B (прямой ключ Google) анализирует...";
+                            continue;
+                        }
+                    }
 
                     bool isFailoverEligible = _actionsExecutedInCurrentAttempt == 0 &&
                                               (ex.StatusCode is 404 or 429 or 500 or 502 or 503 or 504 or 529 ||

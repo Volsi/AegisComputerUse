@@ -53,6 +53,7 @@ public sealed partial class MultiProviderTransport : IDisposable
 
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
+    internal bool EnableVisualPerceptionBridge { get; set; }
 
     public MultiProviderTransport(HttpMessageHandler? customHandler = null)
     {
@@ -67,6 +68,7 @@ public sealed partial class MultiProviderTransport : IDisposable
             _http = new HttpClient(handler, disposeHandler: true);
             _ownsHttp = true;
         }
+        EnableVisualPerceptionBridge = _ownsHttp;
 
         _http.Timeout = TimeSpan.FromMinutes(3);
         _http.MaxResponseContentBufferSize = MaxResponseBytes;
@@ -1644,9 +1646,20 @@ public sealed partial class MultiProviderTransport : IDisposable
         var endpoint = new Uri($"https://{OpenRouterHost}/api/v1/chat/completions", UriKind.Absolute);
         ValidateProviderEndpoint(endpoint, AiProviderKind.OpenRouter);
 
-        bool canSendImages = SupportsOpenRouterImages(safeModel);
+        // NVIDIA's upstream NIM image-safety microservice on OpenRouter stalls/503s when image_url is sent directly to nvidia/nemotron-*;
+        // when real network visual bridge is active, extract instant (~100ms) local Windows WinRT Pixel OCR + Windows UI Automation DOM map!
+        bool canSendImages = SupportsOpenRouterImages(safeModel) &&
+                             !(EnableVisualPerceptionBridge && safeModel.StartsWith("nvidia/nemotron-", StringComparison.OrdinalIgnoreCase));
+
+        string? visualBridgeDigest = null;
+        if (!canSendImages &&
+            TryFindLatestImageInHistory(history, out _, out string? latestB64))
+        {
+            visualBridgeDigest = await NativeScreenOcrService.ExtractPixelOcrMapFromBase64Async(latestB64, ct).ConfigureAwait(false);
+        }
+
         var (initialPayload, hadImagesInHistory) = BuildOpenRouterPayload(
-            safeModel, history, options, systemInstruction, includeImages: canSendImages, includeTools: true);
+            safeModel, history, options, systemInstruction, includeImages: canSendImages, includeTools: true, visualBridgeDigest);
 
         try
         {
@@ -1661,11 +1674,17 @@ public sealed partial class MultiProviderTransport : IDisposable
                                             ex.StatusCode is 400 or 404 or 415 or 422 or 500 or 502 or 503)
         {
             // Upstream image safety microservice down (e.g. NVIDIA "content safety screening is temporarily unavailable")
-            // or model endpoint rejected image_url -> cache 10m image bypass and retry immediately WITH tools + Live Screen UI Map!
+            // or model endpoint rejected image_url -> cache 10m image bypass, extract instant offline Pixel OCR, and retry immediately WITH tools + Live Screen UI Map!
             OpenRouterImageFilterCooldownUntil[safeModel] = DateTimeOffset.UtcNow.AddMinutes(10);
 
+            if (visualBridgeDigest is null &&
+                TryFindLatestImageInHistory(history, out _, out string? fbB64))
+            {
+                visualBridgeDigest = await NativeScreenOcrService.ExtractPixelOcrMapFromBase64Async(fbB64, ct).ConfigureAwait(false);
+            }
+
             var (textUiPayload, _) = BuildOpenRouterPayload(
-                safeModel, history, options, systemInstruction, includeImages: false, includeTools: true);
+                safeModel, history, options, systemInstruction, includeImages: false, includeTools: true, visualBridgeDigest);
 
             try
             {
@@ -1697,7 +1716,8 @@ public sealed partial class MultiProviderTransport : IDisposable
         GeminiRequestOptions options,
         string systemInstruction,
         bool includeImages,
-        bool includeTools)
+        bool includeTools,
+        string? visualBridgeDigest = null)
     {
         var messages = new JsonArray
         {
@@ -1706,6 +1726,10 @@ public sealed partial class MultiProviderTransport : IDisposable
 
         bool hadImagesInHistory = false;
         string? cachedUiMap = null;
+        if (!includeImages && !string.IsNullOrWhiteSpace(visualBridgeDigest))
+        {
+            cachedUiMap = "[Visual Screen OCR & Pixel Analysis]\n" + visualBridgeDigest.Trim() + "\n\n" + Win32Interop.BuildLiveDesktopUiContext();
+        }
 
         foreach (JsonNode node in history)
         {
@@ -1719,10 +1743,39 @@ public sealed partial class MultiProviderTransport : IDisposable
                 var contentParts = new JsonArray();
                 var textOnly = new StringBuilder();
                 bool messageHasAttachedImage = false;
+                bool messageHasToolResponses = false;
 
+                // 1. Emit any role="tool" responses FIRST so they strictly follow assistant.tool_calls in OpenAI/OpenRouter chat format
                 foreach (JsonNode? p in parts)
                 {
-                    if (p is not JsonObject po) continue;
+                    if (p is not JsonObject po || po["functionResponse"] is not JsonObject fr) continue;
+                    messageHasToolResponses = true;
+                    string fnOut = fr["response"]?["output"]?.GetValue<string>() ?? "ok";
+                    string callId = fr["id"]?.GetValue<string>() ?? $"call_{Guid.NewGuid():N}";
+                    messages.Add(new JsonObject
+                    {
+                        ["role"] = "tool",
+                        ["tool_call_id"] = callId,
+                        ["content"] = fnOut
+                    });
+
+                    // Extract any nested screenshot inside fr["parts"] as well
+                    if (fr["parts"] is JsonArray fParts)
+                    {
+                        foreach (JsonNode? fp in fParts)
+                        {
+                            if (fp is JsonObject fpo && fpo["inlineData"] is JsonObject nestedImg)
+                            {
+                                AppendOpenRouterImageOrUiMap(nestedImg, includeImages, contentParts, textOnly, ref cachedUiMap, ref hadImagesInHistory, ref messageHasAttachedImage);
+                            }
+                        }
+                    }
+                }
+
+                // 2. Collect user text & sibling inlineData screenshots (e.g. updated screen capture after click/scroll/navigate!)
+                foreach (JsonNode? p in parts)
+                {
+                    if (p is not JsonObject po || po["functionResponse"] is not null) continue;
                     if (po["text"]?.GetValue<string>() is string txt)
                     {
                         if (textOnly.Length > 0) textOnly.AppendLine();
@@ -1731,43 +1784,25 @@ public sealed partial class MultiProviderTransport : IDisposable
                     }
                     else if (po["inlineData"] is JsonObject idObj)
                     {
-                        string mime = idObj["mimeType"]?.GetValue<string>() ?? "image/png";
-                        string b64 = idObj["data"]?.GetValue<string>() ?? string.Empty;
-                        if (mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(b64))
-                        {
-                            hadImagesInHistory = true;
-                            if (includeImages)
-                            {
-                                messageHasAttachedImage = true;
-                                contentParts.Add(new JsonObject
-                                {
-                                    ["type"] = "image_url",
-                                    ["image_url"] = new JsonObject { ["url"] = $"data:{mime};base64,{b64}" }
-                                });
-                            }
-                            else
-                            {
-                                cachedUiMap ??= Win32Interop.BuildLiveDesktopUiContext();
-                                if (textOnly.Length > 0) textOnly.AppendLine();
-                                textOnly.Append(cachedUiMap);
-                            }
-                        }
+                        AppendOpenRouterImageOrUiMap(idObj, includeImages, contentParts, textOnly, ref cachedUiMap, ref hadImagesInHistory, ref messageHasAttachedImage);
                     }
-                    else if (po["functionResponse"] is JsonObject fr)
-                    {
-                        string fnOut = fr["response"]?["output"]?.GetValue<string>() ?? "ok";
-                        string callId = fr["id"]?.GetValue<string>() ?? $"call_{Guid.NewGuid():N}";
-                        messages.Add(new JsonObject
-                        {
-                            ["role"] = "tool",
-                            ["tool_call_id"] = callId,
-                            ["content"] = fnOut
-                        });
-                    }
+                }
+
+                if (messageHasToolResponses && (messageHasAttachedImage || textOnly.Length > 0))
+                {
+                    string prefix = "Current live screen state after action:";
+                    contentParts.Insert(0, new JsonObject { ["type"] = "text", ["text"] = prefix });
+                    textOnly.Insert(0, prefix + "\n");
                 }
 
                 if (messageHasAttachedImage)
                 {
+                    // Also attach compact Live Windows & Browser DOM Screen Map alongside image_url so Vision models get exact (x, y) coordinates too!
+                    if (options.EnableComputerUse)
+                    {
+                        cachedUiMap ??= Win32Interop.BuildLiveDesktopUiContext();
+                        contentParts.Add(new JsonObject { ["type"] = "text", ["text"] = cachedUiMap });
+                    }
                     messages.Add(new JsonObject { ["role"] = "user", ["content"] = contentParts });
                 }
                 else if (textOnly.Length > 0)
@@ -1811,6 +1846,10 @@ public sealed partial class MultiProviderTransport : IDisposable
             }
             else if (role == "function")
             {
+                var postToolContentParts = new JsonArray();
+                var postToolTextOnly = new StringBuilder();
+                bool postToolHasImage = false;
+
                 foreach (JsonNode? p in parts)
                 {
                     if (p is not JsonObject po || po["functionResponse"] is not JsonObject fr) continue;
@@ -1822,6 +1861,32 @@ public sealed partial class MultiProviderTransport : IDisposable
                         ["tool_call_id"] = callId,
                         ["content"] = fnOut
                     });
+
+                    if (fr["parts"] is JsonArray fParts)
+                    {
+                        foreach (JsonNode? fp in fParts)
+                        {
+                            if (fp is JsonObject fpo && fpo["inlineData"] is JsonObject nestedImg)
+                            {
+                                AppendOpenRouterImageOrUiMap(nestedImg, includeImages, postToolContentParts, postToolTextOnly, ref cachedUiMap, ref hadImagesInHistory, ref postToolHasImage);
+                            }
+                        }
+                    }
+                }
+
+                if (postToolHasImage)
+                {
+                    postToolContentParts.Insert(0, new JsonObject { ["type"] = "text", ["text"] = "Current live screen state after action:" });
+                    if (options.EnableComputerUse)
+                    {
+                        cachedUiMap ??= Win32Interop.BuildLiveDesktopUiContext();
+                        postToolContentParts.Add(new JsonObject { ["type"] = "text", ["text"] = cachedUiMap });
+                    }
+                    messages.Add(new JsonObject { ["role"] = "user", ["content"] = postToolContentParts });
+                }
+                else if (postToolTextOnly.Length > 0)
+                {
+                    messages.Add(new JsonObject { ["role"] = "user", ["content"] = "Current live screen state after action:\n" + postToolTextOnly });
                 }
             }
         }
@@ -1867,6 +1932,74 @@ public sealed partial class MultiProviderTransport : IDisposable
         }
 
         return (payload, hadImagesInHistory);
+    }
+
+    private static void AppendOpenRouterImageOrUiMap(
+        JsonObject idObj,
+        bool includeImages,
+        JsonArray contentParts,
+        StringBuilder textOnly,
+        ref string? cachedUiMap,
+        ref bool hadImagesInHistory,
+        ref bool messageHasAttachedImage)
+    {
+        string mime = idObj["mimeType"]?.GetValue<string>() ?? "image/png";
+        string b64 = idObj["data"]?.GetValue<string>() ?? string.Empty;
+        if (!mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(b64))
+            return;
+
+        hadImagesInHistory = true;
+        if (includeImages)
+        {
+            messageHasAttachedImage = true;
+            contentParts.Add(new JsonObject
+            {
+                ["type"] = "image_url",
+                ["image_url"] = new JsonObject { ["url"] = $"data:{mime};base64,{b64}" }
+            });
+        }
+        else
+        {
+            cachedUiMap ??= Win32Interop.BuildLiveDesktopUiContext();
+            if (textOnly.Length > 0) textOnly.AppendLine();
+            textOnly.Append(cachedUiMap);
+        }
+    }
+
+    private static bool TryFindLatestImageInHistory(IReadOnlyList<JsonNode> history, out string? mimeType, out string? base64Data)
+    {
+        for (int i = history.Count - 1; i >= 0; i--)
+        {
+            if (history[i] is not JsonObject obj || obj["parts"] is not JsonArray parts) continue;
+            for (int p = parts.Count - 1; p >= 0; p--)
+            {
+                if (parts[p] is not JsonObject po) continue;
+                if (po["inlineData"] is JsonObject idObj && TryReadImageInline(idObj, out mimeType, out base64Data))
+                    return true;
+
+                if (po["functionResponse"] is JsonObject fr && fr["parts"] is JsonArray fParts)
+                {
+                    for (int f = fParts.Count - 1; f >= 0; f--)
+                    {
+                        if (fParts[f] is JsonObject fpo && fpo["inlineData"] is JsonObject nested && TryReadImageInline(nested, out mimeType, out base64Data))
+                            return true;
+                    }
+                }
+            }
+        }
+
+        mimeType = null;
+        base64Data = null;
+        return false;
+    }
+
+    private static bool TryReadImageInline(JsonObject idObj, out string? mime, out string? b64)
+    {
+        mime = idObj["mimeType"]?.GetValue<string>();
+        b64 = idObj["data"]?.GetValue<string>();
+        return !string.IsNullOrEmpty(mime) &&
+               mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase) &&
+               !string.IsNullOrEmpty(b64);
     }
 
     private async Task<GeminiTurnResponse> PostOpenRouterJsonAsync(SealedSecret apiKey, Uri endpoint, JsonObject payload, CancellationToken ct)

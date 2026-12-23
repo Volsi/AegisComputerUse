@@ -807,142 +807,140 @@
                                      PreviewKeyDown="OnPromptPreviewKeyDown"/>
                         </Grid>
 
-                        <!-- Bottom Composer Action Bar -->
-                        <Grid Margin="0,2,0,0">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-
-                            <!-- + Attachment Button -->
-                            <Button x:Name="AddAttachmentBtn"
-                                    Grid.Column="0"
-                                    Content="＋"
-                                    FontSize="16"
-                                    Width="30"
-                                    Height="30"
-                                    Padding="0"
-                                    Margin="0,0,4,0"
-                                    Style="{StaticResource GhostPillButton}"
-                                    ToolTip="Прикрепить фото, видео, аудио, PDF или код (или Ctrl+V)"
-                                    Click="OnAddAttachmentClick"/>
-
-                            <!-- Clean Unified Model Selector Pill (ONLY added models + hover power) -->
-                            <Button x:Name="UnifiedModelButton"
-                                    Grid.Column="1"
-                                    Style="{StaticResource GhostPillButton}"
-                                    Padding="10,4"
-                                    Click="OnUnifiedModelButtonClick"
-                                    ToolTip="Выбор добавленной модели, мощности (Low/Medium/High) и статистики токенов">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="⌄" FontSize="11" Foreground="#8B94A6" Margin="0,0,6,1" VerticalAlignment="Center"/>
-                                    <TextBlock x:Name="UnifiedModelLabel" Text="Модель не выбрана" FontSize="12.5" FontWeight="SemiBold" Foreground="#ECEEF2" VerticalAlignment="Center"/>
-                                    <TextBlock x:Name="UnifiedThinkingLabel" Text="" FontSize="12" Foreground="#8B94A6" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </Button>
-
-                            <!-- Dedicated Parameters & Screen Scope Pill -->
-                            <Button x:Name="AgentParamsButton"
-                                    Grid.Column="2"
-                                    Style="{StaticResource GhostPillButton}"
-                                    Padding="8,4"
-                                    Margin="4,0,0,0"
-                                    Click="OnAgentParamsButtonClick"
-                                    ToolTip="Режим (Экран / Чат), шаги за промпт, файлы и область захвата">
-                                <Border Background="#1B2230" BorderBrush="#2D374B" BorderThickness="1" CornerRadius="9" Padding="8,2" VerticalAlignment="Center">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="🎛" FontSize="10.5" Foreground="#38BDF8" Margin="0,0,5,0" VerticalAlignment="Center"/>
-                                        <TextBlock x:Name="UnifiedScopeBadge" Text="Экран • 25 ш." FontSize="11" Foreground="#38BDF8" VerticalAlignment="Center"/>
+                        <!-- Bottom Composer Action Bar (Responsive DockPanel + WrapPanel: Send/Mic/Live never clip at any width!) -->
+                        <DockPanel Margin="0,2,0,0" LastChildFill="True">
+                            <!-- Right-Pinned Primary Controls: Send / Stop, Mic, Live Voice -->
+                            <StackPanel DockPanel.Dock="Right"
+                                        Orientation="Horizontal"
+                                        VerticalAlignment="Center"
+                                        Margin="6,0,0,0">
+                                <!-- Live Voice Continuous Mode Button -->
+                                <Button x:Name="LiveVoiceToggleBtn"
+                                        Style="{StaticResource GhostPillButton}"
+                                        Padding="7,4"
+                                        Margin="0,0,4,0"
+                                        ToolTip="Непрерывное голосовое управление в реальном времени (говорите без нажатия кнопок, Alt+V)"
+                                        Click="OnLiveVoiceToggleClick">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse x:Name="LiveVoiceDot" Width="6.5" Height="6.5" Fill="#647084" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="LiveVoiceText" Text="Live" FontSize="11.2" Foreground="#CBD5E1"/>
                                     </StackPanel>
-                                </Border>
-                            </Button>
-
-                            <!-- Quick /compact Context Compression Button -->
-                            <Button x:Name="CompactChatBtn"
-                                    Grid.Column="4"
-                                    Content="⚡ /compact"
-                                    FontFamily="Cascadia Code, Consolas, Segoe UI"
-                                    FontSize="10.8"
-                                    Style="{StaticResource GhostPillButton}"
-                                    Padding="8,4"
-                                    Margin="0,0,6,0"
-                                    ToolTip="Сжать контекст текущего чата (/compact) — уменьшает токены и сохраняет память диалога"
-                                    Click="OnCompactChatClick"/>
-
-                            <!-- Context Window Ring Indicator -->
-                            <controls:ContextRingControl x:Name="ContextRing"
-                                                         Grid.Column="5"
-                                                         Margin="0,0,8,0"
-                                                         MouseLeftButtonUp="OnContextRingClick"/>
-
-                            <!-- Live Voice Continuous Mode Button -->
-                            <Button x:Name="LiveVoiceToggleBtn"
-                                    Grid.Column="6"
-                                    Style="{StaticResource GhostPillButton}"
-                                    Padding="8,4"
-                                    Margin="0,0,6,0"
-                                    ToolTip="Непрерывное голосовое управление в реальном времени (говорите без нажатия кнопок, Alt+V)"
-                                    Click="OnLiveVoiceToggleClick">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Ellipse x:Name="LiveVoiceDot" Width="7" Height="7" Fill="#647084" Margin="0,0,5,0" VerticalAlignment="Center"/>
-                                    <TextBlock x:Name="LiveVoiceText" Text="Live Голос" FontSize="11.5" Foreground="#CBD5E1"/>
-                                </StackPanel>
-                            </Button>
-
-                            <!-- Voice Mic Button -->
-                            <Button x:Name="VoiceButton"
-                                    Grid.Column="7"
-                                    Content="🎙"
-                                    FontSize="13.5"
-                                    Width="34"
-                                    Height="32"
-                                    Padding="0"
-                                    Margin="0,0,8,0"
-                                    Style="{StaticResource GhostPillButton}"
-                                    ToolTip="Голосовая команда (запись в RAM)"
-                                    Click="OnVoiceToggleClick"/>
-
-                            <!-- Send / Kill-Switch Button -->
-                            <Grid Grid.Column="8">
-                                <Button x:Name="RunButton"
-                                        Width="34"
-                                        Height="34"
-                                        Padding="0"
-                                        Style="{StaticResource PrimaryButton}"
-                                        ToolTip="Отправить задачу (Enter)"
-                                        Click="OnRunClick">
-                                    <Path Data="M 12,4 L 12,20 M 5,11 L 12,4 L 19,11"
-                                          Stroke="#FFFFFF"
-                                          StrokeThickness="2.2"
-                                          StrokeStartLineCap="Round"
-                                          StrokeEndLineCap="Round"
-                                          StrokeLineJoin="Round"
-                                          Width="14"
-                                          Height="14"
-                                          Stretch="Uniform"
-                                          HorizontalAlignment="Center"
-                                          VerticalAlignment="Center"
-                                          SnapsToDevicePixels="True"/>
                                 </Button>
 
-                                <Button x:Name="StopButton"
-                                        Content="⛔ Стоп"
+                                <!-- Voice Mic Button -->
+                                <Button x:Name="VoiceButton"
+                                        Content="🎙"
+                                        FontSize="13"
+                                        Width="32"
                                         Height="32"
-                                        Padding="12,0"
-                                        FontSize="12"
-                                        Style="{StaticResource DangerButton}"
-                                        Visibility="Collapsed"
-                                        ToolTip="Остановить агента (Ctrl+Shift+F12)"
-                                        Click="OnStopClick"/>
-                            </Grid>
-                        </Grid>
+                                        Padding="0"
+                                        Margin="0,0,5,0"
+                                        Style="{StaticResource GhostPillButton}"
+                                        ToolTip="Голосовая команда (запись в RAM)"
+                                        Click="OnVoiceToggleClick"/>
+
+                                <!-- Send / Kill-Switch Button -->
+                                <Grid>
+                                    <Button x:Name="RunButton"
+                                            Width="34"
+                                            Height="34"
+                                            Padding="0"
+                                            Style="{StaticResource PrimaryButton}"
+                                            ToolTip="Отправить задачу (Enter)"
+                                            Click="OnRunClick">
+                                        <Path Data="M 12,4 L 12,20 M 5,11 L 12,4 L 19,11"
+                                              Stroke="#FFFFFF"
+                                              StrokeThickness="2.2"
+                                              StrokeStartLineCap="Round"
+                                              StrokeEndLineCap="Round"
+                                              StrokeLineJoin="Round"
+                                              Width="14"
+                                              Height="14"
+                                              Stretch="Uniform"
+                                              HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"
+                                              SnapsToDevicePixels="True"/>
+                                    </Button>
+
+                                    <Button x:Name="StopButton"
+                                            Content="⛔ Стоп"
+                                            Height="32"
+                                            Padding="11,0"
+                                            FontSize="11.8"
+                                            Style="{StaticResource DangerButton}"
+                                            Visibility="Collapsed"
+                                            ToolTip="Остановить агента (Ctrl+Shift+F12)"
+                                            Click="OnStopClick"/>
+                                </Grid>
+                            </StackPanel>
+
+                            <!-- Left Flexible Pills (wrap smoothly onto a neat second row when window is narrow) -->
+                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <!-- + Attachment Button -->
+                                <Button x:Name="AddAttachmentBtn"
+                                        Content="＋"
+                                        FontSize="15.5"
+                                        Width="28"
+                                        Height="28"
+                                        Padding="0"
+                                        Margin="0,2,4,2"
+                                        Style="{StaticResource GhostPillButton}"
+                                        ToolTip="Прикрепить фото, видео, аудио, PDF или код (или Ctrl+V)"
+                                        Click="OnAddAttachmentClick"/>
+
+                                <!-- Clean Unified Model Selector Pill -->
+                                <Button x:Name="UnifiedModelButton"
+                                        Style="{StaticResource GhostPillButton}"
+                                        Padding="8,4"
+                                        Margin="0,2,4,2"
+                                        Click="OnUnifiedModelButtonClick"
+                                        ToolTip="Выбор добавленной модели, мощности (Low/Medium/High) и статистики токенов">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="⌄" FontSize="11" Foreground="#8B94A6" Margin="0,0,5,1" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="UnifiedModelLabel"
+                                                   Text="Модель не выбрана"
+                                                   FontSize="12"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="#ECEEF2"
+                                                   MaxWidth="190"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="UnifiedThinkingLabel" Text="" FontSize="11" Foreground="#8B94A6" Margin="5,0,0,0" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+
+                                <!-- Dedicated Parameters & Screen Scope Pill -->
+                                <Button x:Name="AgentParamsButton"
+                                        Style="{StaticResource GhostPillButton}"
+                                        Padding="4,2"
+                                        Margin="0,2,4,2"
+                                        Click="OnAgentParamsButtonClick"
+                                        ToolTip="Режим (Экран / Чат), шаги за промпт, файлы и область захвата">
+                                    <Border Background="#1B2230" BorderBrush="#2D374B" BorderThickness="1" CornerRadius="9" Padding="7,2" VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="🎛" FontSize="10" Foreground="#38BDF8" Margin="0,0,4,0" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="UnifiedScopeBadge" Text="Экран • ∞" FontSize="10.8" Foreground="#38BDF8" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Border>
+                                </Button>
+
+                                <!-- Quick /compact Context Compression Button -->
+                                <Button x:Name="CompactChatBtn"
+                                        Content="⚡ /compact"
+                                        FontFamily="Cascadia Code, Consolas, Segoe UI"
+                                        FontSize="10.5"
+                                        Style="{StaticResource GhostPillButton}"
+                                        Padding="7,4"
+                                        Margin="0,2,4,2"
+                                        ToolTip="Сжать контекст текущего чата (/compact) — уменьшает токены и сохраняет память диалога"
+                                        Click="OnCompactChatClick"/>
+
+                                <!-- Compact Context Window Ring Indicator -->
+                                <controls:ContextRingControl x:Name="ContextRing"
+                                                             Margin="0,2,2,2"
+                                                             MouseLeftButtonUp="OnContextRingClick"/>
+                            </WrapPanel>
+                        </DockPanel>
                     </StackPanel>
                 </Border>
             </Grid>

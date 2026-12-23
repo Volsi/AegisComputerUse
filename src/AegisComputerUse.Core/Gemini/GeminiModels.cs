@@ -48,21 +48,19 @@ public static class AiProviderCatalog
     {
         AiProviderKind.GoogleGemini =>
         [
+            new(AiProviderKind.GoogleGemini, "gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", 1_048_576, "Мгновенный отклик (~2 сек) + экран • бесплатная квота активна"),
+            new(AiProviderKind.GoogleGemini, "gemini-3.1-flash-lite-preview", "Gemini 3.1 Flash-Lite Preview", 1_048_576, "Сверхбыстрая Vision-модель (~0.8 сек) + управление ПК"),
+            new(AiProviderKind.GoogleGemini, "gemini-3.1-flash-lite", "Gemini 3.1 Flash-Lite", 1_048_576, "Стабильная Vision-модель + высокая бесплатная квота"),
             new(AiProviderKind.GoogleGemini, "gemini-flash-lite-latest", "Gemini Flash-Lite", 1_048_576, "Быстрая Vision-модель • стабильная бесплатная квота"),
-            new(AiProviderKind.GoogleGemini, "gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", 1_048_576, "Мгновенный отклик + экран • бесплатная квота активна"),
-            new(AiProviderKind.GoogleGemini, "gemini-3.1-flash-lite-preview", "Gemini 3.1 Flash-Lite", 1_048_576, "Высокая бесплатная квота + Vision"),
-            new(AiProviderKind.GoogleGemini, "gemini-helium", "Gemini Helium", 1_048_576, "Gemini Helium • зрение и инструменты"),
+            new(AiProviderKind.GoogleGemini, "gemini-helium", "Gemini Helium", 1_048_576, "Gemini Helium • зрение экрана и инструменты"),
             new(AiProviderKind.GoogleGemini, "gemini-4-helium", "Gemini 4 Helium", 1_048_576, "Gemini 4 Helium • быстрая и точная"),
-            new(AiProviderKind.GoogleGemini, "gemini-4-hydrogen", "Gemini 4 Hydrogen", 1_048_576, "Gemini 4 Hydrogen • глубокий анализ"),
+            new(AiProviderKind.GoogleGemini, "gemini-4-hydrogen", "Gemini 4 Hydrogen", 1_048_576, "Gemini 4 Hydrogen • глубокий анализ экрана"),
+            new(AiProviderKind.GoogleGemini, "gemini-robotics-er-2-preview", "Gemini Robotics ER 2", 1_048_576, "Пространственное зрение и точное наведение по координатам"),
+            new(AiProviderKind.GoogleGemini, "gemma-4-26b-a4b-it", "Gemma 4 26B A4B (Google Direct)", 262_144, "Быстрая MoE Gemma 4 26B + Vision без ошибки 429 (~2.1 сек)"),
+            new(AiProviderKind.GoogleGemini, "gemini-3-flash-preview", "Gemini 3 Flash", 1_048_576, "Полноценная Flash-модель с активным зрением экрана"),
+            new(AiProviderKind.GoogleGemini, "gemini-3.6-flash", "Gemini 3.6 Flash", 1_048_576, "Сбалансированная мультимодальная модель"),
             new(AiProviderKind.GoogleGemini, "gemma-4-31b-it", "Gemma 4 31B (Google Direct)", 262_144, "Прямой доступ к Gemma 4 31B + Vision по вашему ключу"),
-            new(AiProviderKind.GoogleGemini, "gemma-4-26b-a4b-it", "Gemma 4 26B A4B (Google Direct)", 262_144, "Быстрая MoE Gemma 4 26B + Vision"),
-            new(AiProviderKind.GoogleGemini, "gemini-3.8-flash", "Gemini 3.8 Flash", 1_048_576, "Gemini 3.8 Flash"),
-            new(AiProviderKind.GoogleGemini, "gemini-3.6-flash", "Gemini 3.6 Flash", 1_048_576, "Сбалансированная модель"),
-            new(AiProviderKind.GoogleGemini, "gemini-3.5-flash", "Gemini 3.5 Flash", 1_048_576, "Высокое качество"),
-            new(AiProviderKind.GoogleGemini, "gemini-4-neon", "Gemini 4 Neon", 1_048_576, "Флагман Gemini 4 Neon"),
-            new(AiProviderKind.GoogleGemini, "gemini-4-carbon", "Gemini 4 Carbon", 1_048_576, "Gemini 4 Carbon • код и агенты"),
-            new(AiProviderKind.GoogleGemini, "gemini-4-argon", "Gemini 4 Argon", 1_048_576, "Gemini 4 Argon"),
-            new(AiProviderKind.GoogleGemini, "gemini-2.5-computer-use-preview-10-2025", "Gemini 2.5 Computer Use", 131_072, "Превью управления экраном")
+            new(AiProviderKind.GoogleGemini, "gemini-3.8-flash", "Gemini 3.8 Flash", 1_048_576, "Gemini 3.8 Flash")
         ],
         AiProviderKind.OpenAI =>
         [
@@ -108,6 +106,7 @@ public static class AiProviderCatalog
         {
             return id.Contains("lyria", StringComparison.OrdinalIgnoreCase) ||
                    id.Contains("nemotron-3-ultra-550b", StringComparison.OrdinalIgnoreCase) ||
+                   id.Contains("gemma-3-27b-it:free", StringComparison.OrdinalIgnoreCase) ||
                    id.StartsWith("scaledown/toolcall", StringComparison.OrdinalIgnoreCase) ||
                    id.Contains("embedding", StringComparison.OrdinalIgnoreCase) ||
                    id.Contains("moderation", StringComparison.OrdinalIgnoreCase);

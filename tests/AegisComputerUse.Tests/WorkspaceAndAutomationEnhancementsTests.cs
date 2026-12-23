@@ -311,7 +311,6 @@ public sealed class WorkspaceAndAutomationEnhancementsTests : IDisposable
     [Fact]
     public async Task OpenRouterNemotron_ExecutesDirectlyWithoutGeminiFallback_UsesFastLowReasoning_AndBlocksDuplicateNavigate()
     {
-        MultiProviderTransport.ResetOpenRouterImageCooldownsForTests();
         var recordedOpenRouterRequests = new List<(Uri Uri, string Body)>();
 
         var orHandler = new InspectingHttpHandler((req, body) =>
@@ -380,7 +379,7 @@ public sealed class WorkspaceAndAutomationEnhancementsTests : IDisposable
             [],
             [],
             new GeminiRequestOptions(
-                Model: "nvidia/nemotron-3.5-super-vl:free",
+                Model: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
                 ThinkingLevel: "MEDIUM",
                 EnableComputerUse: true,
                 Provider: AiProviderKind.OpenRouter),
@@ -393,13 +392,50 @@ public sealed class WorkspaceAndAutomationEnhancementsTests : IDisposable
         Assert.All(recordedOpenRouterRequests, r => Assert.Equal("openrouter.ai", r.Uri.Host));
 
         // Verify fast low-reasoning & direct navigate tool were sent to Nemotron
-        Assert.Contains("\"model\":\"nvidia/nemotron-3.5-super-vl:free\"", recordedOpenRouterRequests[0].Body, StringComparison.Ordinal);
+        Assert.Contains("\"model\":\"nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free\"", recordedOpenRouterRequests[0].Body, StringComparison.Ordinal);
         Assert.Contains("\"effort\":\"low\"", recordedOpenRouterRequests[0].Body, StringComparison.Ordinal);
         Assert.Contains("\"name\":\"navigate\"", recordedOpenRouterRequests[0].Body, StringComparison.Ordinal);
 
         // Verify navigate executed EXACTLY ONCE (duplicate navigate to youtube.com was blocked!)
         Assert.Single(recordedInput.Actions);
         Assert.Equal("navigate(-1,-1)", recordedInput.Actions[0]);
+
+        // Verify Turn 2 request forwarded the updated post-action screen state (image_url + Live DOM Screen Map) to Nemotron!
+        Assert.Contains("Current live screen state after action:", recordedOpenRouterRequests[1].Body, StringComparison.Ordinal);
+        Assert.Contains("image_url", recordedOpenRouterRequests[1].Body, StringComparison.Ordinal);
+        Assert.Contains("Live Windows Screen UI Map", recordedOpenRouterRequests[1].Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task NativeScreenOcrService_ExtractsExactTextAndNormalizedCoordinatesOffline()
+    {
+        int w = 600, h = 300;
+        var dv = new System.Windows.Media.DrawingVisual();
+        using (var dc = dv.RenderOpen())
+        {
+            dc.DrawRectangle(System.Windows.Media.Brushes.Navy, null, new System.Windows.Rect(0, 0, w, h));
+            var ft = new System.Windows.Media.FormattedText(
+                "AEGIS 742",
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Windows.FlowDirection.LeftToRight,
+                new System.Windows.Media.Typeface("Segoe UI"),
+                48,
+                System.Windows.Media.Brushes.White,
+                1.0);
+            dc.DrawText(ft, new System.Windows.Point(180, 110));
+        }
+        var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(w, h, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+        rtb.Render(dv);
+        rtb.Freeze();
+        var enc = new System.Windows.Media.Imaging.JpegBitmapEncoder { QualityLevel = 88 };
+        enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+        using var ms = new MemoryStream();
+        enc.Save(ms);
+
+        string? ocrMap = await NativeScreenOcrService.ExtractPixelOcrMapAsync(ms.ToArray());
+        Assert.NotNull(ocrMap);
+        Assert.Contains("742", ocrMap!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Live Screenshot Pixel OCR", ocrMap!, StringComparison.Ordinal);
     }
 
     private sealed class StubScreenCapture : IScreenCaptureService

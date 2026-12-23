@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Windows.Automation;
 
 namespace AegisComputerUse.Core.Native;
 
@@ -454,49 +456,65 @@ public static class Win32Interop
                 return (Math.Clamp((int)Math.Round(cx), 0, 1000), Math.Clamp((int)Math.Round(cy), 0, 1000));
             }
 
-            var sb = new StringBuilder(1024);
-            sb.AppendLine("[Live Windows Screen UI Map — normalized coordinates 0..1000]");
+            var sb = new StringBuilder(2048);
+            sb.AppendLine("[Live Windows Screen UI Map — Browser DOM + Exact Coordinates 0..1000]");
 
             IntPtr fg = GetForegroundWindow();
+            IntPtr ownMainHwnd = Process.GetCurrentProcess().MainWindowHandle;
             if (fg != IntPtr.Zero && GetWindowRect(fg, out var fgRect))
             {
                 string fgTitle = GetWindowTitle(fg);
                 var (fcx, fcy) = NormalizeCenter(fgRect);
                 sb.AppendLine($"Active Window: \"{fgTitle}\" center=({fcx},{fcy})");
 
-                int childCount = 0;
-                EnumChildWindows(fg, (childHwnd, _) =>
+                // 1. Fast time-bounded Windows UI Automation DOM/Accessibility scan (captures Chrome/Edge/YouTube/Web Quizzes/WPF/Electron buttons, links, inputs & text!)
+                int uiaCount = 0;
+                if (fg != ownMainHwnd && !IsLikelySensitiveTitle(fgTitle))
                 {
-                    if (childCount >= 30) return false;
-                    if (!IsWindowVisible(childHwnd)) return true;
-                    if (!GetWindowRect(childHwnd, out var cr)) return true;
-                    int cw = cr.Right - cr.Left;
-                    int ch = cr.Bottom - cr.Top;
-                    if (cw < 8 || ch < 8) return true;
-
-                    string cText = GetWindowTitle(childHwnd).Trim();
-                    string cClass = GetWindowClassName(childHwnd);
-                    if (string.IsNullOrWhiteSpace(cText) &&
-                        !cClass.Contains("Button", StringComparison.OrdinalIgnoreCase) &&
-                        !cClass.Contains("Edit", StringComparison.OrdinalIgnoreCase))
+                    string uiaBlock = TryExtractUiAutomationMap(fg, vx, vy, vw, vh, out uiaCount);
+                    if (!string.IsNullOrWhiteSpace(uiaBlock))
                     {
-                        return true;
+                        sb.AppendLine(uiaBlock);
                     }
+                }
 
-                    if (cText.Length > 60) cText = cText[..57] + "...";
-                    var (cx, cy) = NormalizeCenter(cr);
-                    sb.AppendLine($"  • [{cClass}] \"{cText}\" at ({cx},{cy})");
-                    childCount++;
-                    return true;
-                }, IntPtr.Zero);
+                // 2. Classic Win32 child HWND scan fallback when UIA returned few items
+                if (uiaCount < 8)
+                {
+                    int childCount = 0;
+                    EnumChildWindows(fg, (childHwnd, _) =>
+                    {
+                        if (childCount >= 25) return false;
+                        if (!IsWindowVisible(childHwnd)) return true;
+                        if (!GetWindowRect(childHwnd, out var cr)) return true;
+                        int cw = cr.Right - cr.Left;
+                        int ch = cr.Bottom - cr.Top;
+                        if (cw < 8 || ch < 8) return true;
+
+                        string cText = GetWindowTitle(childHwnd).Trim();
+                        string cClass = GetWindowClassName(childHwnd);
+                        if (string.IsNullOrWhiteSpace(cText) &&
+                            !cClass.Contains("Button", StringComparison.OrdinalIgnoreCase) &&
+                            !cClass.Contains("Edit", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return true;
+                        }
+
+                        if (cText.Length > 60) cText = cText[..57] + "...";
+                        var (cx, cy) = NormalizeCenter(cr);
+                        sb.AppendLine($"  • [{cClass}] \"{cText}\" at ({cx},{cy})");
+                        childCount++;
+                        return true;
+                    }, IntPtr.Zero);
+                }
             }
 
             int topCount = 0;
-            sb.AppendLine("Visible Windows:");
+            sb.AppendLine("Visible Open Windows:");
             EnumWindows((hWnd, _) =>
             {
                 if (topCount >= 12) return false;
-                if (!IsWindowVisible(hWnd)) return true;
+                if (!IsWindowVisible(hWnd) || hWnd == ownMainHwnd) return true;
                 string title = GetWindowTitle(hWnd).Trim();
                 if (string.IsNullOrWhiteSpace(title) || title == "Program Manager") return true;
                 if (!GetWindowRect(hWnd, out var wr)) return true;
@@ -515,5 +533,161 @@ public static class Win32Interop
         {
             return "[Live Windows Screen UI Map unavailable]";
         }
+    }
+
+    private static bool IsLikelySensitiveTitle(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return false;
+        return title.Contains("1password", StringComparison.OrdinalIgnoreCase) ||
+               title.Contains("keepass", StringComparison.OrdinalIgnoreCase) ||
+               title.Contains("bitwarden", StringComparison.OrdinalIgnoreCase) ||
+               title.Contains("windows security", StringComparison.OrdinalIgnoreCase) ||
+               title.Contains("безопасность windows", StringComparison.OrdinalIgnoreCase) ||
+               title.Contains("password", StringComparison.OrdinalIgnoreCase) ||
+               title.Contains("пароль", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string TryExtractUiAutomationMap(IntPtr fgHwnd, int vx, int vy, int vw, int vh, out int extractedCount)
+    {
+        extractedCount = 0;
+        try
+        {
+            var task = Task.Run(() =>
+            {
+                var sw = Stopwatch.StartNew();
+                var lines = new List<string>(64);
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+
+                AutomationElement? root = AutomationElement.FromHandle(fgHwnd);
+                if (root is null) return lines;
+
+                var queue = new Queue<(AutomationElement El, int Depth)>();
+                queue.Enqueue((root, 0));
+                int visited = 0;
+
+                while (queue.Count > 0 && lines.Count < 65 && visited < 420 && sw.ElapsedMilliseconds < 210)
+                {
+                    var (el, depth) = queue.Dequeue();
+                    visited++;
+
+                    if (depth > 0)
+                    {
+                        try
+                        {
+                            var info = el.Current;
+                            if (!info.IsOffscreen)
+                            {
+                                var rect = info.BoundingRectangle;
+                                if (!rect.IsEmpty && rect.Width >= 6 && rect.Height >= 6 && rect.Width <= vw * 1.05 && rect.Height <= vh * 1.05)
+                                {
+                                    double cxRaw = (rect.Left + rect.Width * 0.5 - vx) / vw * 1000.0;
+                                    double cyRaw = (rect.Top + rect.Height * 0.5 - vy) / vh * 1000.0;
+                                    if (cxRaw >= -5 && cxRaw <= 1005 && cyRaw >= -5 && cyRaw <= 1005)
+                                    {
+                                        int nx = Math.Clamp((int)Math.Round(cxRaw), 0, 1000);
+                                        int ny = Math.Clamp((int)Math.Round(cyRaw), 0, 1000);
+                                        string roleTag = MapControlTypeShort(info.ControlType);
+                                        string label = (info.Name ?? string.Empty).Replace('\r', ' ').Replace('\n', ' ').Trim();
+
+                                        if (string.IsNullOrEmpty(label) && info.ControlType == ControlType.Edit)
+                                        {
+                                            label = info.AutomationId ?? "Input";
+                                        }
+
+                                        if (roleTag is not null && (!string.IsNullOrWhiteSpace(label) || info.ControlType == ControlType.Edit || info.ControlType == ControlType.CheckBox || info.ControlType == ControlType.RadioButton))
+                                        {
+                                            if (label.Length > 75) label = label[..72] + "...";
+                                            string stateBadge = TryReadSelectionOrToggleBadge(el, info.ControlType);
+                                            string dedupKey = $"{roleTag}:{label}:{nx / 8}:{ny / 8}";
+                                            if (seen.Add(dedupKey))
+                                            {
+                                                lines.Add($"  • [{roleTag}{stateBadge}] \"{label}\" at ({nx},{ny})");
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        catch
+                        {
+                            // Element vanished mid-render; continue safely
+                        }
+                    }
+
+                    if (depth < 14 && sw.ElapsedMilliseconds < 200)
+                    {
+                        try
+                        {
+                            AutomationElement? child = TreeWalker.ControlViewWalker.GetFirstChild(el);
+                            int siblings = 0;
+                            while (child is not null && siblings < 45 && sw.ElapsedMilliseconds < 205)
+                            {
+                                queue.Enqueue((child, depth + 1));
+                                siblings++;
+                                child = TreeWalker.ControlViewWalker.GetNextSibling(child);
+                            }
+                        }
+                        catch { }
+                    }
+                }
+
+                return lines;
+            });
+
+            if (task.Wait(250) && task.Result.Count > 0)
+            {
+                extractedCount = task.Result.Count;
+                return "Interactive Elements & Visible Text on Active Screen:\n" + string.Join("\n", task.Result);
+            }
+        }
+        catch
+        {
+            // Ignore UIA timeout/COM errors cleanly
+        }
+
+        return string.Empty;
+    }
+
+    private static string? MapControlTypeShort(ControlType? ct)
+    {
+        if (ct is null) return null;
+        if (ct == ControlType.Button) return "Button";
+        if (ct == ControlType.Hyperlink) return "Link";
+        if (ct == ControlType.Edit) return "Input";
+        if (ct == ControlType.RadioButton) return "Radio";
+        if (ct == ControlType.CheckBox) return "CheckBox";
+        if (ct == ControlType.ComboBox) return "ComboBox";
+        if (ct == ControlType.TabItem) return "Tab";
+        if (ct == ControlType.MenuItem) return "Menu";
+        if (ct == ControlType.ListItem) return "Item";
+        if (ct == ControlType.Text) return "Text";
+        return null;
+    }
+
+    private static string TryReadSelectionOrToggleBadge(AutomationElement el, ControlType? ct)
+    {
+        try
+        {
+            if (ct == ControlType.RadioButton || ct == ControlType.TabItem || ct == ControlType.ListItem)
+            {
+                if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out object? sp) &&
+                    sp is SelectionItemPattern sel &&
+                    sel.Current.IsSelected)
+                {
+                    return ":SELECTED";
+                }
+            }
+            else if (ct == ControlType.CheckBox)
+            {
+                if (el.TryGetCurrentPattern(TogglePattern.Pattern, out object? tp) &&
+                    tp is TogglePattern tog &&
+                    tog.Current.ToggleState == ToggleState.On)
+                {
+                    return ":CHECKED";
+                }
+            }
+        }
+        catch { }
+        return string.Empty;
     }
 }
