@@ -620,17 +620,19 @@ public sealed partial class MultiProviderTransport : IDisposable
             ["model"] = safeModel,
             ["instructions"] = systemInstruction,
             ["input"] = inputArr,
-            ["max_output_tokens"] = 16384
+            ["max_output_tokens"] = options.EnableComputerUse ? 1536 : 16384
         };
 
         if (includeReasoning)
         {
-            string effort = options.ThinkingLevel.ToUpperInvariant() switch
-            {
-                "LOW" => "low",
-                "HIGH" => "high",
-                _ => "medium"
-            };
+            string effort = options.EnableComputerUse && !string.Equals(options.ThinkingLevel, "HIGH", StringComparison.OrdinalIgnoreCase)
+                ? "low"
+                : options.ThinkingLevel.ToUpperInvariant() switch
+                {
+                    "LOW" => "low",
+                    "HIGH" => "high",
+                    _ => "medium"
+                };
             payload["reasoning"] = new JsonObject { ["effort"] = effort };
         }
 
@@ -927,20 +929,26 @@ public sealed partial class MultiProviderTransport : IDisposable
             }
         }
 
-        int budget = options.ThinkingLevel.ToUpperInvariant() switch
-        {
-            "LOW" => 2048,
-            "HIGH" => 16384,
-            _ => 8192
-        };
+        int budget = options.EnableComputerUse && !string.Equals(options.ThinkingLevel, "HIGH", StringComparison.OrdinalIgnoreCase)
+            ? 1024
+            : options.ThinkingLevel.ToUpperInvariant() switch
+            {
+                "LOW" => 2048,
+                "HIGH" => 16384,
+                _ => 4096
+            };
 
         var payload = new JsonObject
         {
             ["model"] = safeModel,
             ["system"] = systemInstruction,
             ["messages"] = messagesArr,
-            ["max_tokens"] = includeThinking ? 32768 : 16384
+            ["max_tokens"] = options.EnableComputerUse ? (includeThinking ? 2560 : 1536) : (includeThinking ? 16384 : 8192)
         };
+        if (!includeThinking)
+        {
+            payload["temperature"] = options.EnableComputerUse ? 0.15 : 0.5;
+        }
 
         if (includeThinking)
         {
@@ -1083,6 +1091,19 @@ public sealed partial class MultiProviderTransport : IDisposable
 
         if (!options.EnableComputerUse)
             yield break;
+
+        yield return (
+            "navigate",
+            "Open an http/https website URL directly in the user's default web browser (e.g. 'https://www.youtube.com' or 'https://www.youtube.com/results?search_query=...'). ALWAYS use this directly when asked to open or visit a website—never open File Explorer or hunt taskbar icons.",
+            new JsonObject
+            {
+                ["type"] = "object",
+                ["properties"] = new JsonObject
+                {
+                    ["url"] = new JsonObject { ["type"] = "string", ["description"] = "Full https:// or http:// URL to launch" }
+                },
+                ["required"] = new JsonArray { "url" }
+            });
 
         yield return ("click_at", "Left click at normalized coordinates (0..1000).", PointSchema());
         yield return ("double_click_at", "Double click at normalized coordinates (0..1000).", PointSchema());
@@ -1353,7 +1374,8 @@ public sealed partial class MultiProviderTransport : IDisposable
         {
             ["model"] = safeModel,
             ["messages"] = messages,
-            ["max_tokens"] = 8192
+            ["temperature"] = options.EnableComputerUse ? 0.15 : 0.5,
+            ["max_tokens"] = options.EnableComputerUse ? 1536 : 8192
         };
 
         if (!safeModel.Contains("reasoner", StringComparison.OrdinalIgnoreCase))
@@ -1630,6 +1652,11 @@ public sealed partial class MultiProviderTransport : IDisposable
         {
             return await PostOpenRouterJsonAsync(apiKey, endpoint, initialPayload, ct).ConfigureAwait(false);
         }
+        catch (GeminiApiException ex) when (ex.StatusCode == 400 && initialPayload.ContainsKey("reasoning"))
+        {
+            initialPayload.Remove("reasoning");
+            return await PostOpenRouterJsonAsync(apiKey, endpoint, initialPayload, ct).ConfigureAwait(false);
+        }
         catch (GeminiApiException ex) when (canSendImages && hadImagesInHistory &&
                                             ex.StatusCode is 400 or 404 or 415 or 422 or 500 or 502 or 503)
         {
@@ -1644,15 +1671,22 @@ public sealed partial class MultiProviderTransport : IDisposable
             {
                 return await PostOpenRouterJsonAsync(apiKey, endpoint, textUiPayload, ct).ConfigureAwait(false);
             }
+            catch (GeminiApiException exReason) when (exReason.StatusCode == 400 && textUiPayload.ContainsKey("reasoning"))
+            {
+                textUiPayload.Remove("reasoning");
+                return await PostOpenRouterJsonAsync(apiKey, endpoint, textUiPayload, ct).ConfigureAwait(false);
+            }
             catch (GeminiApiException ex2) when (ex2.StatusCode is 400 or 404 or 500 or 502 or 503 && textUiPayload.ContainsKey("tools"))
             {
                 textUiPayload.Remove("tools");
+                textUiPayload.Remove("reasoning");
                 return await PostOpenRouterJsonAsync(apiKey, endpoint, textUiPayload, ct).ConfigureAwait(false);
             }
         }
         catch (GeminiApiException ex) when (ex.StatusCode is 400 or 404 or 500 or 502 or 503 && initialPayload.ContainsKey("tools"))
         {
             initialPayload.Remove("tools");
+            initialPayload.Remove("reasoning");
             return await PostOpenRouterJsonAsync(apiKey, endpoint, initialPayload, ct).ConfigureAwait(false);
         }
     }
@@ -1796,8 +1830,22 @@ public sealed partial class MultiProviderTransport : IDisposable
         {
             ["model"] = safeModel,
             ["messages"] = messages,
-            ["max_tokens"] = 4096
+            ["temperature"] = options.EnableComputerUse ? 0.15 : 0.5,
+            ["max_tokens"] = options.EnableComputerUse ? 1024 : 4096
         };
+
+        // Keep hybrid reasoning models (Nemotron 3.5 Super VL, Nemotron Omni, Gemma 4, DeepSeek R1) fast & decisive during desktop automation
+        if (safeModel.Contains("nemotron", StringComparison.OrdinalIgnoreCase) ||
+            safeModel.Contains("gemma-4", StringComparison.OrdinalIgnoreCase) ||
+            safeModel.Contains("reasoning", StringComparison.OrdinalIgnoreCase) ||
+            safeModel.Contains("deepseek-r1", StringComparison.OrdinalIgnoreCase) ||
+            safeModel.Contains("thinking", StringComparison.OrdinalIgnoreCase))
+        {
+            string effort = string.Equals(options.ThinkingLevel, "HIGH", StringComparison.OrdinalIgnoreCase)
+                ? "medium"
+                : "low";
+            payload["reasoning"] = new JsonObject { ["effort"] = effort };
+        }
 
         if (includeTools)
         {

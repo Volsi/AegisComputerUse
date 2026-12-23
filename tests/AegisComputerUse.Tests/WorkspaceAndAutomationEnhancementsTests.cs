@@ -274,6 +274,134 @@ public sealed class WorkspaceAndAutomationEnhancementsTests : IDisposable
         Assert.Contains("/compact", result.CompactedHistory[0].ToJsonString(), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void AllModelsSpeedOptimization_Gemma4UsesMinimalThinking_AndGeminiCapsComputerUseLatency()
+    {
+        Assert.True(ComputerUseAgent.SupportsGeminiThinkingConfig("gemma-4-31b-it"));
+        Assert.False(ComputerUseAgent.SupportsGeminiThinkingConfig("gemma-3-27b-it"));
+        Assert.True(ComputerUseAgent.SupportsGeminiThinkingConfig("gemini-3.5-flash-lite"));
+
+        var history = new List<JsonNode>
+        {
+            new JsonObject
+            {
+                ["role"] = "user",
+                ["parts"] = new JsonArray { new JsonObject { ["text"] = "зайди на YouTube" } }
+            }
+        };
+
+        JsonObject gemmaPayload = ComputerUseAgent.BuildGenerateRequestPayload(
+            history,
+            new GeminiRequestOptions(Model: "gemma-4-31b-it", ThinkingLevel: "MEDIUM", ToolMode: ComputerUseToolMode.FunctionCallingFallback, EnableComputerUse: true),
+            ComputerUseToolMode.FunctionCallingFallback);
+
+        string gemmaJson = gemmaPayload.ToJsonString();
+        Assert.Equal("MINIMAL", gemmaPayload["generationConfig"]!["thinkingConfig"]!["thinkingLevel"]!.GetValue<string>());
+        Assert.Contains("\"navigate\"", gemmaJson, StringComparison.Ordinal);
+        Assert.Equal(2048, gemmaPayload["generationConfig"]!["maxOutputTokens"]!.GetValue<int>());
+
+        JsonObject geminiPayload = ComputerUseAgent.BuildGenerateRequestPayload(
+            history,
+            new GeminiRequestOptions(Model: "gemini-3.5-flash-lite", ThinkingLevel: "MEDIUM", ToolMode: ComputerUseToolMode.FunctionCallingFallback, EnableComputerUse: true),
+            ComputerUseToolMode.FunctionCallingFallback);
+
+        Assert.Equal("LOW", geminiPayload["generationConfig"]!["thinkingConfig"]!["thinkingLevel"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task OpenRouterNemotron_ExecutesDirectlyWithoutGeminiFallback_UsesFastLowReasoning_AndBlocksDuplicateNavigate()
+    {
+        MultiProviderTransport.ResetOpenRouterImageCooldownsForTests();
+        var recordedOpenRouterRequests = new List<(Uri Uri, string Body)>();
+
+        var orHandler = new InspectingHttpHandler((req, body) =>
+        {
+            recordedOpenRouterRequests.Add((req.RequestUri!, body));
+            if (recordedOpenRouterRequests.Count == 1)
+            {
+                return """
+                {
+                  "choices": [{
+                    "message": {
+                      "role": "assistant",
+                      "content": "",
+                      "tool_calls": [
+                        {
+                          "id": "nav_1",
+                          "type": "function",
+                          "function": { "name": "navigate", "arguments": "{\"url\":\"https://www.youtube.com\"}" }
+                        },
+                        {
+                          "id": "nav_dup",
+                          "type": "function",
+                          "function": { "name": "navigate", "arguments": "{\"url\":\"https://www.youtube.com/\"}" }
+                        }
+                      ]
+                    }
+                  }]
+                }
+                """;
+            }
+
+            return """
+            {
+              "choices": [{
+                "message": {
+                  "role": "assistant",
+                  "content": "Открыл YouTube напрямую."
+                }
+              }]
+            }
+            """;
+        });
+
+        // Pass a failing Gemini handler to prove 0 requests ever leak to Google Gemini when OpenRouter Nemotron is selected!
+        var forbiddenGeminiHandler = new InspectingHttpHandler((_, _) =>
+            throw new InvalidOperationException("Selected OpenRouter model must NEVER route through Gemini!"));
+
+        using var geminiClient = new GeminiApiClient(forbiddenGeminiHandler);
+        using var multiTransport = new MultiProviderTransport(orHandler);
+        using var orSecret = SealedSecret.Create("sk-or-v1-DirectNemotronKey1234567890".AsSpan());
+
+        var recordedInput = new RecordingInputStub();
+        var policy = new ActionSecurityPolicyOptions { MinActionIntervalMs = 0, BlockSensitiveForegroundWindows = false };
+        var agent = new ComputerUseAgent(
+            geminiClient,
+            new StubScreenCapture(),
+            recordedInput,
+            new ActionSecurityGuard(policy),
+            new UniversalFileCreator(new SafeFileSandbox(_tempDir)),
+            policy,
+            multiTransport);
+
+        string reply = await agent.RunTurnAsync(
+            orSecret,
+            "зайди на YouTube",
+            [],
+            [],
+            new GeminiRequestOptions(
+                Model: "nvidia/nemotron-3.5-super-vl:free",
+                ThinkingLevel: "MEDIUM",
+                EnableComputerUse: true,
+                Provider: AiProviderKind.OpenRouter),
+            _ => Task.FromResult(true),
+            _ => { },
+            CancellationToken.None);
+
+        Assert.Equal("Открыл YouTube напрямую.", reply);
+        Assert.Equal(2, recordedOpenRouterRequests.Count);
+        Assert.All(recordedOpenRouterRequests, r => Assert.Equal("openrouter.ai", r.Uri.Host));
+
+        // Verify fast low-reasoning & direct navigate tool were sent to Nemotron
+        Assert.Contains("\"model\":\"nvidia/nemotron-3.5-super-vl:free\"", recordedOpenRouterRequests[0].Body, StringComparison.Ordinal);
+        Assert.Contains("\"effort\":\"low\"", recordedOpenRouterRequests[0].Body, StringComparison.Ordinal);
+        Assert.Contains("\"name\":\"navigate\"", recordedOpenRouterRequests[0].Body, StringComparison.Ordinal);
+
+        // Verify navigate executed EXACTLY ONCE (duplicate navigate to youtube.com was blocked!)
+        Assert.Single(recordedInput.Actions);
+        Assert.Equal("navigate(-1,-1)", recordedInput.Actions[0]);
+    }
+
     private sealed class StubScreenCapture : IScreenCaptureService
     {
         private static readonly byte[] TinyPng = Convert.FromBase64String(
@@ -293,6 +421,21 @@ public sealed class WorkspaceAndAutomationEnhancementsTests : IDisposable
             int y = args.TryGetProperty("y", out var yEl) && yEl.TryGetInt32(out int yv) ? yv : -1;
             Actions.Add($"{functionName}({x},{y})");
             return Task.FromResult($"Executed {functionName}({x},{y})");
+        }
+    }
+
+    private sealed class InspectingHttpHandler(Func<HttpRequestMessage, string, string> responder) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            string reqBody = request.Content is not null
+                ? await request.Content.ReadAsStringAsync(cancellationToken)
+                : string.Empty;
+            string respJson = responder(request, reqBody);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(respJson, Encoding.UTF8, "application/json")
+            };
         }
     }
 

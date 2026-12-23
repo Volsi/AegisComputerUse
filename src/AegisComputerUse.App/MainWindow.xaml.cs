@@ -114,6 +114,7 @@ public partial class MainWindow : Window
 
     private GeminiUsageMetadata? _lastUsage;
     private long _sessionCumulativeTokens;
+    private int _actionsExecutedInCurrentAttempt;
     private FailedPromptRetryData? _lastFailedPrompt;
     private FailedPromptRetryData? _lastSubmittedPrompt;
     private const int RetryPromptHotkeyId = 0xAE03;
@@ -1707,6 +1708,7 @@ public partial class MainWindow : Window
         {
             UnifiedModelLabel.Text = _activeModel.DisplayName;
             UnifiedThinkingLabel.Text = FormatThinkingLabel(_activeModel.ThinkingLevel);
+            UnifiedModelButton.ToolTip = $"Активна: {AiProviderCatalog.GetProviderDisplayName(_activeModel.Provider)} • {_activeModel.DisplayName} ({_activeModel.ModelId})";
             PopupNoModelsPanel.Visibility = Visibility.Collapsed;
         }
         else
@@ -1989,6 +1991,7 @@ public partial class MainWindow : Window
             RefreshConfiguredModelsUi();
             RefreshUnifiedSelectorUi();
             UpdateUsageUi();
+            SaveAppSettings();
             CloseAllPopups();
         }
     }
@@ -3653,7 +3656,7 @@ public partial class MainWindow : Window
                 }
             }
 
-            if (node["autoFallbackV2"] is JsonNode fbV2Node && fbV2Node.GetValue<bool>())
+            if (node["autoFallbackV3"] is JsonNode fbV3Node && fbV3Node.GetValue<bool>())
             {
                 if (node["autoFallback"] is JsonNode fallbackNode && fallbackNode.GetValue<bool>() is bool fb)
                 {
@@ -3662,7 +3665,8 @@ public partial class MainWindow : Window
             }
             else
             {
-                AutoFallbackOnOverloadCheck.IsChecked = true;
+                // Default strictly OFF: always execute the exact model selected by the user without silent switching
+                AutoFallbackOnOverloadCheck.IsChecked = false;
             }
 
             if (node["autoSendVoice"] is JsonNode autoSendNode && autoSendNode.GetValue<bool>() is bool asv)
@@ -3741,8 +3745,8 @@ public partial class MainWindow : Window
             {
                 ["proxy"] = SettingsProxyBox?.Text.Trim() ?? string.Empty,
                 ["showGatewayOnStartup"] = showGatewayOnStartup,
-                ["autoFallback"] = AutoFallbackOnOverloadCheck?.IsChecked ?? true,
-                ["autoFallbackV2"] = true,
+                ["autoFallback"] = AutoFallbackOnOverloadCheck?.IsChecked ?? false,
+                ["autoFallbackV3"] = true,
                 ["autoSendVoice"] = AutoSendVoiceCheck?.IsChecked ?? false,
                 ["liveVoice"] = _isLiveVoiceActive,
                 ["realTimeScreen"] = RealTimeScreenWatchCheck?.IsChecked ?? true,
@@ -4011,7 +4015,8 @@ public partial class MainWindow : Window
 
         int historyCountBeforeTurn = _history.Count;
         var triedModelKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        const int maxFailoverHops = 6;
+        bool autoFailoverEnabled = allowAutoFailover && AutoFallbackOnOverloadCheck?.IsChecked == true;
+        int maxFailoverHops = autoFailoverEnabled ? 4 : 0;
 
         void RollbackFailedHistory()
         {
@@ -4031,6 +4036,7 @@ public partial class MainWindow : Window
             {
                 string currentKey = BuildModelKey(currentModel);
                 triedModelKeys.Add(currentKey);
+                _actionsExecutedInCurrentAttempt = 0;
 
                 ComputerUseToolMode initialMode = _adaptedModeByModel.TryGetValue(currentKey, out var cachedMode)
                     ? cachedMode
@@ -4052,49 +4058,17 @@ public partial class MainWindow : Window
                     TransientServerRetryBaseDelay = AgentRetryBaseDelayForTests
                 };
 
-                AgentRunningLabel.Text = $"{currentModel.DisplayName} анализирует...";
-                using var hopTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(_runCts.Token);
-                if (allowAutoFailover && AutoFallbackOnOverloadCheck?.IsChecked == true)
-                {
-                    hopTimeoutCts.CancelAfter(TimeSpan.FromSeconds(45));
-                }
+                AgentRunningLabel.Text = $"{AiProviderCatalog.GetProviderDisplayName(currentModel.Provider)} • {currentModel.DisplayName} анализирует...";
 
                 try
                 {
-                    await _agentRunAsync(currentAgent, currentModel.Secret, prompt, attachmentsSnapshot, currentOptions, hopTimeoutCts.Token);
+                    await _agentRunAsync(currentAgent, currentModel.Secret, prompt, attachmentsSnapshot, currentOptions, _runCts.Token);
                     if (currentAgent.LastEffectiveToolMode != ComputerUseToolMode.Auto)
                     {
                         _adaptedModeByModel[currentKey] = currentAgent.LastEffectiveToolMode;
                     }
                     _modelCooldownUntil.Remove(currentKey);
                     _lastFailedPrompt = null;
-                    break;
-                }
-                catch (OperationCanceledException) when (!_runCts.IsCancellationRequested &&
-                                                         allowAutoFailover &&
-                                                         AutoFallbackOnOverloadCheck?.IsChecked == true &&
-                                                         hop < maxFailoverHops)
-                {
-                    RollbackFailedHistory();
-                    _lastFailedPrompt = new FailedPromptRetryData(prompt, attachmentsSnapshot, userThumbs);
-                    _modelCooldownUntil[currentKey] = DateTimeOffset.UtcNow.AddMinutes(3);
-
-                    var nextOnTimeout = GetFailoverCandidates(currentModel, triedModelKeys).FirstOrDefault();
-                    if (nextOnTimeout is not null)
-                    {
-                        var timedOutModel = currentModel;
-                        _activeModel = nextOnTimeout;
-                        currentModel = nextOnTimeout;
-                        RefreshConfiguredModelsUi();
-                        RefreshUnifiedSelectorUi();
-                        UpdateUsageUi();
-                        SaveAppSettings();
-
-                        AgentRunningLabel.Text = $"⚡ Переключено на {nextOnTimeout.DisplayName} — выполняю...";
-                        continue;
-                    }
-
-                    AddStatusCard("ТАЙМ-АУТ МОДЕЛИ", $"Модель «{currentModel.DisplayName}» превысила время ожидания ответа.", "#F59E0B", "#21190C", "#78350F", "⏳", BuildErrorActionBar(currentModel, null));
                     break;
                 }
                 catch (OperationCanceledException)
@@ -4109,10 +4083,11 @@ public partial class MainWindow : Window
                     RollbackFailedHistory();
                     _lastFailedPrompt = new FailedPromptRetryData(prompt, attachmentsSnapshot, userThumbs);
 
-                    bool isFailoverEligible = ex.StatusCode is 404 or 429 or 500 or 502 or 503 or 504 or 529 ||
-                                              (ex.StatusCode == 400 && (ex.Message.Contains("modality", StringComparison.OrdinalIgnoreCase) ||
-                                                                        ex.Message.Contains("no longer available", StringComparison.OrdinalIgnoreCase) ||
-                                                                        ex.Message.Contains("toolcall model requires", StringComparison.OrdinalIgnoreCase)));
+                    bool isFailoverEligible = _actionsExecutedInCurrentAttempt == 0 &&
+                                              (ex.StatusCode is 404 or 429 or 500 or 502 or 503 or 504 or 529 ||
+                                               (ex.StatusCode == 400 && (ex.Message.Contains("modality", StringComparison.OrdinalIgnoreCase) ||
+                                                                         ex.Message.Contains("no longer available", StringComparison.OrdinalIgnoreCase) ||
+                                                                         ex.Message.Contains("toolcall model requires", StringComparison.OrdinalIgnoreCase))));
 
                     if (isFailoverEligible)
                     {
@@ -4127,46 +4102,16 @@ public partial class MainWindow : Window
                     }
 
                     ConfiguredModelEntry? nextFailover = null;
-                    if (isFailoverEligible &&
-                        allowAutoFailover &&
-                        AutoFallbackOnOverloadCheck?.IsChecked == true &&
-                        hop < maxFailoverHops)
+                    if (isFailoverEligible && autoFailoverEnabled && hop < maxFailoverHops)
                     {
                         nextFailover = GetFailoverCandidates(currentModel, triedModelKeys).FirstOrDefault();
-
-                        // If user only added a single Google model and didn't click LoadModelsFromKey, auto-provision proven Flash-Lite backup from same Google key
-                        if (nextFailover is null &&
-                            currentModel.Provider == AiProviderKind.GoogleGemini &&
-                            !currentModel.Secret.IsDisposed)
-                        {
-                            (string Id, string Name)[] backups =
-                            [
-                                ("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"),
-                                ("gemini-flash-lite-latest", "Gemini Flash-Lite")
-                            ];
-                            foreach (var (bId, bName) in backups)
-                            {
-                                string bKey = $"{AiProviderKind.GoogleGemini}:{bId}";
-                                if (!triedModelKeys.Contains(bKey))
-                                {
-                                    nextFailover = EnsureOrActivateModelFromExistingGoogleKey(currentModel, bId, bName);
-                                    break;
-                                }
-                            }
-                        }
                     }
 
                     if (nextFailover is not null)
                     {
-                        var failedModel = currentModel;
-                        _activeModel = nextFailover;
+                        // Do NOT overwrite _activeModel permanently: keep user's chosen model selected while completing only this overloaded request
                         currentModel = nextFailover;
-                        RefreshConfiguredModelsUi();
-                        RefreshUnifiedSelectorUi();
-                        UpdateUsageUi();
-                        SaveAppSettings();
-
-                        AgentRunningLabel.Text = $"⚡ Переключено на {nextFailover.DisplayName} — выполняю...";
+                        AgentRunningLabel.Text = $"⚡ Резерв {nextFailover.DisplayName} — выполняю...";
                         continue;
                     }
 
@@ -4555,11 +4500,13 @@ public partial class MainWindow : Window
                 break;
 
             case AgentEventKind.ActionExecuted:
+                _actionsExecutedInCurrentAttempt++;
                 // Keep chat clean without technical coordinate logs; show only subtle live status
                 AgentRunningLabel.Text = "Выполняю действие на экране...";
                 break;
 
             case AgentEventKind.FileCreated:
+                _actionsExecutedInCurrentAttempt++;
                 _createdFiles.Insert(0, new CreatedFileViewItem(ev.Message, ev.Detail ?? ev.Message));
                 AgentRunningLabel.Text = $"📄 Создан файл: {ev.Message}";
                 break;

@@ -160,13 +160,17 @@ public sealed class ScreenCaptureService : IScreenCaptureService
             }
             source.Freeze();
 
-            byte[] pngBytes = EncodePng(source);
-            if (pngBytes.Length <= 220_000)
+            // Small crops (<=400K px, e.g. 320x200) encode fast as lossless PNG; full desktop frames encode directly as crisp JPEG without wasting a full PNG pass
+            if ((long)source.PixelWidth * source.PixelHeight <= 400_000)
             {
-                return new ScreenCaptureFrame(pngBytes, "image/png", originX, originY, width, height);
+                byte[] pngBytes = EncodePng(source);
+                if (pngBytes.Length <= 220_000)
+                {
+                    return new ScreenCaptureFrame(pngBytes, "image/png", originX, originY, width, height);
+                }
             }
 
-            byte[] jpgBytes = EncodeJpeg(source, 82);
+            byte[] jpgBytes = EncodeJpeg(source, 80);
             return new ScreenCaptureFrame(jpgBytes, "image/jpeg", originX, originY, width, height);
         }
         finally

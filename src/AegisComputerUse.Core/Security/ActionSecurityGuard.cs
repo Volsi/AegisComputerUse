@@ -288,6 +288,7 @@ public sealed partial class ActionSecurityGuard
             }
 
             case "navigate":
+            case "open_url":
             {
                 if (!_options.AllowBrowserNavigation)
                     return new ActionPolicyDecision(ActionVerdict.Block, "Browser navigation is disabled by policy.", functionName);
