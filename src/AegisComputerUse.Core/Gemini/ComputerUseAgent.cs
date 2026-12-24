@@ -474,7 +474,7 @@ public sealed class ComputerUseAgent
 
             conversationHistory.Add(new JsonObject
             {
-                ["role"] = activeMode == ComputerUseToolMode.FunctionCallingFallback ? "user" : "function",
+                ["role"] = "user",
                 ["parts"] = responseParts
             });
 
@@ -769,7 +769,19 @@ public sealed class ComputerUseAgent
 
     private static bool IsThinkingConfigError(string? message) =>
         !string.IsNullOrWhiteSpace(message) &&
-        message.Contains("thinking", StringComparison.OrdinalIgnoreCase);
+        message.Contains("thinking", StringComparison.OrdinalIgnoreCase) &&
+        !message.Contains("thought_signature", StringComparison.OrdinalIgnoreCase) &&
+        !message.Contains("thoughtSignature", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsHistoricalToolTurnSchemaError(string? message) =>
+        !string.IsNullOrWhiteSpace(message) &&
+        (message.Contains("thought_signature", StringComparison.OrdinalIgnoreCase) ||
+         message.Contains("thoughtSignature", StringComparison.OrdinalIgnoreCase) ||
+         message.Contains("valid role: user, model", StringComparison.OrdinalIgnoreCase) ||
+         message.Contains("function call turn", StringComparison.OrdinalIgnoreCase) ||
+         message.Contains("function response turn", StringComparison.OrdinalIgnoreCase) ||
+         message.Contains("function_call", StringComparison.OrdinalIgnoreCase) ||
+         message.Contains("function_response", StringComparison.OrdinalIgnoreCase));
 
     private async Task<GeminiTurnResponse> SendWithAutoToolAdaptationAsync(
         SealedSecret apiKey,
@@ -813,6 +825,12 @@ public sealed class ComputerUseAgent
                     onThinkingDisabled();
                     JsonObject fallbackNoThink = BuildGenerateRequestPayload(history, options, mode, includeThinking: false, minimalCuFlags);
                     return await _client.GenerateContentAsync(apiKey, options.Model, fallbackNoThink, ct).ConfigureAwait(false);
+                }
+                catch (GeminiApiException ex) when (ex.StatusCode == 400 && IsHistoricalToolTurnSchemaError(ex.Message))
+                {
+                    JsonObject flattenedPayload = BuildGenerateRequestPayload(
+                        history, options, mode, activeThinking, minimalCuFlags, flattenCompletedToolHistory: true);
+                    return await _client.GenerateContentAsync(apiKey, options.Model, flattenedPayload, ct).ConfigureAwait(false);
                 }
             }
 
@@ -905,13 +923,15 @@ public sealed class ComputerUseAgent
         GeminiRequestOptions options,
         ComputerUseToolMode mode,
         bool includeThinking,
-        bool minimalComputerUseFlags = false)
+        bool minimalComputerUseFlags = false,
+        bool flattenCompletedToolHistory = false)
     {
         var contentsArr = new JsonArray();
         foreach (JsonNode node in history)
         {
             contentsArr.Add(node.DeepClone());
         }
+        NormalizeGeminiContentsRoles(contentsArr, flattenCompletedToolHistory);
         TrimOldScreenshotsInContents(contentsArr, maxImagesToKeep: 2);
 
         var genConfig = new JsonObject
@@ -943,6 +963,64 @@ public sealed class ComputerUseAgent
         }
 
         return payload;
+    }
+
+    private static void NormalizeGeminiContentsRoles(JsonArray contentsArr, bool flattenCompletedToolHistory)
+    {
+        // Find index of the latest plain user prompt (without functionResponse) so active in-flight Gemini tool steps stay intact
+        int latestPlainUserPromptIdx = -1;
+        if (flattenCompletedToolHistory)
+        {
+            for (int i = contentsArr.Count - 1; i >= 0; i--)
+            {
+                if (contentsArr[i] is JsonObject m &&
+                    string.Equals(m["role"]?.GetValue<string>(), "user", StringComparison.OrdinalIgnoreCase) &&
+                    m["parts"] is JsonArray ps &&
+                    !ps.Any(p => p is JsonObject po && po["functionResponse"] is not null))
+                {
+                    latestPlainUserPromptIdx = i;
+                    break;
+                }
+            }
+        }
+
+        for (int i = 0; i < contentsArr.Count; i++)
+        {
+            if (contentsArr[i] is not JsonObject msg)
+                continue;
+
+            // Google Gemini generateContent API strictly accepts ONLY "user" and "model" roles (rejects "function", "tool", "assistant" with HTTP 400)
+            string rawRole = msg["role"]?.GetValue<string>() ?? "user";
+            if (string.Equals(rawRole, "assistant", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(rawRole, "model", StringComparison.OrdinalIgnoreCase))
+            {
+                msg["role"] = "model";
+            }
+            else
+            {
+                msg["role"] = "user";
+            }
+
+            if (flattenCompletedToolHistory && i < latestPlainUserPromptIdx && msg["parts"] is JsonArray parts)
+            {
+                for (int p = 0; p < parts.Count; p++)
+                {
+                    if (parts[p] is not JsonObject po) continue;
+                    if (po["functionCall"] is JsonObject fc)
+                    {
+                        string fnName = fc["name"]?.GetValue<string>() ?? "tool";
+                        string fnArgs = fc["args"]?.ToJsonString() ?? "{}";
+                        parts[p] = new JsonObject { ["text"] = $"[Executed tool {fnName}({fnArgs})]" };
+                    }
+                    else if (po["functionResponse"] is JsonObject fr)
+                    {
+                        string fnName = fr["name"]?.GetValue<string>() ?? "tool";
+                        string fnOut = fr["response"]?["output"]?.GetValue<string>() ?? fr["response"]?.ToJsonString() ?? "ok";
+                        parts[p] = new JsonObject { ["text"] = $"[Tool {fnName} result: {fnOut}]" };
+                    }
+                }
+            }
+        }
     }
 
     private static List<JsonNode> BuildTrimmedHistoryCopy(IReadOnlyList<JsonNode> history, int maxImagesToKeep)

@@ -574,6 +574,121 @@ public sealed class WorkspaceAndAutomationEnhancementsTests : IDisposable
             sandboxRoot: null));
     }
 
+    [Fact]
+    public async Task GeminiPayload_NeverEmitsRoleFunction_AndHealsSavedFunctionRoleAndCrossProviderHistory()
+    {
+        // Simulate saved chat history containing legacy role="function" + foreign OpenRouter tool call without thoughtSignature
+        var legacyHistory = new List<JsonNode>
+        {
+            new JsonObject
+            {
+                ["role"] = "user",
+                ["parts"] = new JsonArray { new JsonObject { ["text"] = "предыдущий шаг" } }
+            },
+            new JsonObject
+            {
+                ["role"] = "model",
+                ["parts"] = new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["functionCall"] = new JsonObject
+                        {
+                            ["id"] = "call_or_1",
+                            ["name"] = "click_at",
+                            ["args"] = new JsonObject { ["x"] = 400, ["y"] = 300 }
+                        }
+                    }
+                }
+            },
+            new JsonObject
+            {
+                ["role"] = "function",
+                ["parts"] = new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["functionResponse"] = new JsonObject
+                        {
+                            ["id"] = "call_or_1",
+                            ["name"] = "click_at",
+                            ["response"] = new JsonObject { ["output"] = "Clicked at (400,300)" }
+                        }
+                    }
+                }
+            },
+            new JsonObject
+            {
+                ["role"] = "model",
+                ["parts"] = new JsonArray { new JsonObject { ["text"] = "Готово." } }
+            }
+        };
+
+        JsonObject built = ComputerUseAgent.BuildGenerateRequestPayload(
+            legacyHistory,
+            new GeminiRequestOptions(Model: "gemini-flash-lite-latest", EnableComputerUse: true),
+            ComputerUseToolMode.FunctionCallingFallback);
+
+        string json = built.ToJsonString();
+        Assert.DoesNotContain("\"role\":\"function\"", json, StringComparison.Ordinal);
+        Assert.Equal("user", built["contents"]![2]!["role"]!.GetValue<string>());
+
+        // Also verify full NativeDesktop loop records role="user" (NEVER role="function")
+        int calls = 0;
+        var geminiHandler = new InspectingHttpHandler((_, body) =>
+        {
+            calls++;
+            Assert.DoesNotContain("\"role\":\"function\"", body, StringComparison.Ordinal);
+            if (calls == 1)
+            {
+                return """
+                {
+                  "candidates": [{
+                    "content": {
+                      "role": "model",
+                      "parts": [{ "functionCall": { "name": "click_at", "args": { "x": 500, "y": 500 } } }]
+                    }
+                  }]
+                }
+                """;
+            }
+            return """
+            {
+              "candidates": [{
+                "content": {
+                  "role": "model",
+                  "parts": [{ "text": "Успешно выполнено на Gemini Flash-Lite." }]
+                }
+              }]
+            }
+            """;
+        });
+
+        using var geminiClient = new GeminiApiClient(geminiHandler);
+        using var secret = SealedSecret.Create("AIzaSyTestKeyForRoleValidation123456789".AsSpan());
+        var policy = new ActionSecurityPolicyOptions { MinActionIntervalMs = 0, BlockSensitiveForegroundWindows = false };
+        var agent = new ComputerUseAgent(
+            geminiClient,
+            new StubScreenCapture(),
+            new RecordingInputStub(),
+            new ActionSecurityGuard(policy),
+            new UniversalFileCreator(new SafeFileSandbox(_tempDir)),
+            policy);
+
+        string reply = await agent.RunTurnAsync(
+            secret,
+            "проверь экран",
+            [],
+            legacyHistory,
+            new GeminiRequestOptions(Model: "gemini-4-argon", ToolMode: ComputerUseToolMode.NativeDesktop, EnableComputerUse: true),
+            _ => Task.FromResult(true),
+            _ => { },
+            CancellationToken.None);
+
+        Assert.Equal("Успешно выполнено на Gemini Flash-Lite.", reply);
+        Assert.All(legacyHistory.Skip(4), n => Assert.NotEqual("function", n!["role"]?.GetValue<string>()));
+    }
+
     private sealed class StubScreenCapture : IScreenCaptureService
     {
         private static readonly byte[] TinyPng = Convert.FromBase64String(

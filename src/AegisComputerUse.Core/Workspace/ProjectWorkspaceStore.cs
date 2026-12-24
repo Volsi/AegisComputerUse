@@ -143,6 +143,19 @@ public static class ProjectWorkspaceStore
                 JsonNode? parsed = JsonNode.Parse(raw);
                 if (parsed is not null)
                 {
+                    if (parsed is JsonObject pobj)
+                    {
+                        string? r = pobj["role"]?.GetValue<string>();
+                        if (string.Equals(r, "function", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(r, "tool", StringComparison.OrdinalIgnoreCase))
+                        {
+                            pobj["role"] = "user";
+                        }
+                        else if (string.Equals(r, "assistant", StringComparison.OrdinalIgnoreCase))
+                        {
+                            pobj["role"] = "model";
+                        }
+                    }
                     list.Add(parsed);
                 }
             }
@@ -156,7 +169,21 @@ public static class ProjectWorkspaceStore
 
     private static JsonNode SanitizeHistoryNode(JsonNode node)
     {
-        if (node is JsonObject obj && obj["parts"] is JsonArray parts)
+        if (node is JsonObject obj)
+        {
+            string? role = obj["role"]?.GetValue<string>();
+            if (string.Equals(role, "function", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(role, "tool", StringComparison.OrdinalIgnoreCase))
+            {
+                obj["role"] = "user";
+            }
+            else if (string.Equals(role, "assistant", StringComparison.OrdinalIgnoreCase))
+            {
+                obj["role"] = "model";
+            }
+        }
+
+        if (node is JsonObject objParts && objParts["parts"] is JsonArray parts)
         {
             for (int i = parts.Count - 1; i >= 0; i--)
             {

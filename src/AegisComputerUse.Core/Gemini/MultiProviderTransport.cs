@@ -473,6 +473,37 @@ public sealed partial class MultiProviderTransport : IDisposable
                 foreach (JsonNode? p in parts)
                 {
                     if (p is not JsonObject po) continue;
+                    if (po["functionResponse"] is JsonObject fr)
+                    {
+                        string callId = fr["id"]?.GetValue<string>() ?? "call_0";
+                        string outputText = fr["response"]?.ToJsonString() ?? "{}";
+                        inputArr.Add(new JsonObject
+                        {
+                            ["type"] = "function_call_output",
+                            ["call_id"] = callId,
+                            ["output"] = outputText
+                        });
+                        if (fr["parts"] is JsonArray fParts)
+                        {
+                            foreach (JsonNode? fp in fParts)
+                            {
+                                if (fp is JsonObject fpo && fpo["inlineData"] is JsonObject nestedImg)
+                                {
+                                    string nmime = nestedImg["mimeType"]?.GetValue<string>() ?? "image/png";
+                                    string nb64 = nestedImg["data"]?.GetValue<string>() ?? string.Empty;
+                                    if (nmime.StartsWith("image/", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(nb64))
+                                    {
+                                        contentArr.Add(new JsonObject
+                                        {
+                                            ["type"] = "input_image",
+                                            ["image_url"] = $"data:{nmime};base64,{nb64}"
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     if (po["text"]?.GetValue<string>() is string txt)
                     {
                         contentArr.Add(new JsonObject { ["type"] = "input_text", ["text"] = txt });
@@ -801,6 +832,46 @@ public sealed partial class MultiProviderTransport : IDisposable
                 foreach (JsonNode? p in parts)
                 {
                     if (p is not JsonObject po) continue;
+                    if (po["functionResponse"] is JsonObject fr)
+                    {
+                        string callId = fr["id"]?.GetValue<string>() ?? "toolu_0";
+                        string outText = fr["response"]?.ToJsonString() ?? "{}";
+                        var nested = new JsonArray
+                        {
+                            new JsonObject { ["type"] = "text", ["text"] = outText }
+                        };
+                        if (fr["parts"] is JsonArray fParts)
+                        {
+                            foreach (JsonNode? fp in fParts)
+                            {
+                                if (fp is JsonObject fpo && fpo["inlineData"] is JsonObject nestedImg)
+                                {
+                                    string nmime = nestedImg["mimeType"]?.GetValue<string>() ?? "image/png";
+                                    string nb64 = nestedImg["data"]?.GetValue<string>() ?? string.Empty;
+                                    if (nmime.StartsWith("image/", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(nb64))
+                                    {
+                                        nested.Add(new JsonObject
+                                        {
+                                            ["type"] = "image",
+                                            ["source"] = new JsonObject
+                                            {
+                                                ["type"] = "base64",
+                                                ["media_type"] = nmime,
+                                                ["data"] = nb64
+                                            }
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        contentBlocks.Add(new JsonObject
+                        {
+                            ["type"] = "tool_result",
+                            ["tool_use_id"] = callId,
+                            ["content"] = nested
+                        });
+                        continue;
+                    }
                     if (po["text"]?.GetValue<string>() is string txt && !string.IsNullOrWhiteSpace(txt))
                     {
                         contentBlocks.Add(new JsonObject { ["type"] = "text", ["text"] = txt });
