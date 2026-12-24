@@ -27,6 +27,7 @@
   <ItemGroup>
     <Resource Include="Assets\Aegis.ico" />
     <Resource Include="Assets\AegisLogo.png" />
+    <Resource Include="Assets\Fonts\*.ttf" />
   </ItemGroup>
 
 </Project>

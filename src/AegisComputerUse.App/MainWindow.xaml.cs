@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -2993,6 +2993,212 @@ public partial class MainWindow : Window
                 ? $"Проект: {_activeProject.Name}"
                 : "Папка проекта";
         }
+        UpdateWorkspaceContextStrip();
+    }
+
+    // ===== Workspace Context Strip (This Computer / Folder / Git branch) =====
+
+    private void UpdateWorkspaceContextStrip()
+    {
+        if (CtxFolderText is null) return;
+        string root = _sandboxRoot ?? string.Empty;
+        string name = Path.GetFileName(root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        CtxFolderText.Text = string.IsNullOrWhiteSpace(name) ? root : name;
+        CtxFolderBtn.ToolTip = $"Папка проекта: {root}";
+        CtxMachineBtn.ToolTip = $"{Environment.MachineName} • {Environment.UserName}";
+
+        string? branch = TryReadGitBranch(root);
+        CtxBranchText.Text = branch ?? "нет git";
+        CtxBranchBtn.Opacity = branch is null ? 0.6 : 1.0;
+        CtxBranchBtn.ToolTip = branch is null ? "Папка не является git-репозиторием" : $"Текущая ветка: {branch}";
+    }
+
+    private static string? FindGitDir(string start)
+    {
+        try
+        {
+            var dir = new DirectoryInfo(start);
+            while (dir is not null)
+            {
+                string candidate = Path.Combine(dir.FullName, ".git");
+                if (Directory.Exists(candidate)) return candidate;
+                if (File.Exists(candidate))
+                {
+                    string line = File.ReadAllText(candidate).Trim();
+                    if (line.StartsWith("gitdir:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string p = line[7..].Trim();
+                        return Path.IsPathRooted(p) ? p : Path.GetFullPath(Path.Combine(dir.FullName, p));
+                    }
+                }
+                dir = dir.Parent;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private static string? TryReadGitBranch(string root)
+    {
+        if (string.IsNullOrWhiteSpace(root)) return null;
+        string? gitDir = FindGitDir(root);
+        if (gitDir is null) return null;
+        try
+        {
+            string head = File.ReadAllText(Path.Combine(gitDir, "HEAD")).Trim();
+            const string prefix = "ref: refs/heads/";
+            if (head.StartsWith(prefix, StringComparison.Ordinal)) return head[prefix.Length..];
+            return head.Length >= 7 ? head[..7] : head;
+        }
+        catch { return null; }
+    }
+
+    private static async Task<(int Code, string Output)> RunGitAsync(string workDir, params string[] args)
+    {
+        var psi = new ProcessStartInfo("git")
+        {
+            WorkingDirectory = workDir,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("git не запустился");
+        var outTask = proc.StandardOutput.ReadToEndAsync();
+        var errTask = proc.StandardError.ReadToEndAsync();
+        await proc.WaitForExitAsync();
+        string output = (await outTask) + (await errTask);
+        return (proc.ExitCode, output.Trim());
+    }
+
+    private static MenuItem CtxMenuItem(string header, Action? onClick = null, bool isChecked = false, bool enabled = true, string? gesture = null)
+    {
+        var mi = new MenuItem { Header = header, IsChecked = isChecked, IsEnabled = enabled };
+        if (gesture is not null) mi.InputGestureText = gesture;
+        if (onClick is not null) mi.Click += (_, _) => onClick();
+        return mi;
+    }
+
+    private void ShowContextStripMenu(Button anchor, ContextMenu menu)
+    {
+        CloseAllPopups();
+        menu.PlacementTarget = anchor;
+        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
+        menu.HorizontalOffset = -10;
+        menu.IsOpen = true;
+    }
+
+    private void OnCtxMachineClick(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu();
+        menu.Items.Add(CtxMenuItem($"💻  {Environment.MachineName}", enabled: false, gesture: Environment.UserName));
+        menu.Items.Add(CtxMenuItem($"Windows {Environment.OSVersion.Version.Major}.{Environment.OSVersion.Version.Build}", enabled: false, gesture: Environment.Is64BitOperatingSystem ? "x64" : "x86"));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(CtxMenuItem("Открыть папку в Проводнике", () => OnOpenSandboxClick(this, new RoutedEventArgs())));
+        menu.Items.Add(CtxMenuItem("Открыть терминал здесь", OpenTerminalInSandbox));
+        ShowContextStripMenu(CtxMachineBtn, menu);
+    }
+
+    private void OpenTerminalInSandbox()
+    {
+        try
+        {
+            string dir = Path.GetFullPath(_sandboxRoot);
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var wt = new ProcessStartInfo("wt.exe") { UseShellExecute = true };
+                wt.ArgumentList.Add("-d");
+                wt.ArgumentList.Add(dir);
+                Process.Start(wt);
+            }
+            catch
+            {
+                Process.Start(new ProcessStartInfo("powershell.exe") { UseShellExecute = true, WorkingDirectory = dir });
+            }
+        }
+        catch (Exception ex)
+        {
+            AddStatusCard("ОШИБКА", LogRedactor.Redact(ex.Message), "#EF4444", "#261215", "#7F1D1D", "⛔");
+        }
+    }
+
+    private void OnCtxFolderClick(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu();
+        foreach (var project in _projects)
+        {
+            var p = project;
+            string folderName = Path.GetFileName((p.FolderPath ?? string.Empty).TrimEnd(Path.DirectorySeparatorChar));
+            menu.Items.Add(CtxMenuItem(p.Name, () =>
+            {
+                if (_activeProject == p) return;
+                p.IsExpanded = true;
+                if (p.Conversations.Count > 0) SwitchToChatSession(p.Conversations[0]);
+                else CreateNewChatSession("New Conversation", p);
+                RefreshSidebarCounts();
+                PersistWorkspaceToDisk();
+            }, isChecked: _activeProject == p, gesture: folderName));
+        }
+        if (_projects.Count > 0) menu.Items.Add(new Separator());
+        menu.Items.Add(CtxMenuItem("Выбрать другую папку…", () => OnPickSandboxClick(this, new RoutedEventArgs())));
+        menu.Items.Add(CtxMenuItem("Открыть в Проводнике", () => OnOpenSandboxClick(this, new RoutedEventArgs())));
+        ShowContextStripMenu(CtxFolderBtn, menu);
+    }
+
+    private async void OnCtxBranchClick(object sender, RoutedEventArgs e)
+    {
+        string root = _sandboxRoot;
+        var menu = new ContextMenu();
+        string? current = TryReadGitBranch(root);
+        try
+        {
+            if (current is null)
+            {
+                menu.Items.Add(CtxMenuItem("Папка не является git-репозиторием", enabled: false));
+                menu.Items.Add(new Separator());
+                menu.Items.Add(CtxMenuItem("Создать репозиторий (git init)", async () =>
+                {
+                    try
+                    {
+                        Directory.CreateDirectory(root);
+                        var r = await RunGitAsync(root, "init", "-b", "main");
+                        if (r.Code != 0) AddStatusCard("GIT", LogRedactor.Redact(r.Output), "#EF4444", "#261215", "#7F1D1D", "⛔");
+                    }
+                    catch (Exception ex) { AddStatusCard("GIT", "Git не найден: " + LogRedactor.Redact(ex.Message), "#EF4444", "#261215", "#7F1D1D", "⛔"); }
+                    UpdateWorkspaceContextStrip();
+                }));
+            }
+            else
+            {
+                var (code, output) = await RunGitAsync(root, "branch", "--format=%(refname:short)");
+                var branches = code == 0
+                    ? output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    : [current];
+                foreach (var b in branches.Take(30))
+                {
+                    string branch = b;
+                    menu.Items.Add(CtxMenuItem(branch, async () =>
+                    {
+                        if (branch == TryReadGitBranch(root)) return;
+                        var r = await RunGitAsync(root, "checkout", branch);
+                        if (r.Code != 0) AddStatusCard("GIT CHECKOUT", LogRedactor.Redact(r.Output), "#EF4444", "#261215", "#7F1D1D", "⛔");
+                        UpdateWorkspaceContextStrip();
+                    }, isChecked: branch == current));
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            menu.Items.Clear();
+            menu.Items.Add(CtxMenuItem(current is null ? "Git не установлен" : $"Ветка: {current}", enabled: false));
+            menu.Items.Add(CtxMenuItem(LogRedactor.Redact(ex.Message), enabled: false));
+        }
+        UpdateWorkspaceContextStrip();
+        ShowContextStripMenu(CtxBranchBtn, menu);
     }
 
     private void OnExportReportClick(object sender, RoutedEventArgs e) => ExportSessionReport();
@@ -4609,7 +4815,7 @@ public partial class MainWindow : Window
             CardBackground: BrushFromHex("#171C26"),
             CardBorder: BrushFromHex("#283142"),
             CardBorderThickness: new Thickness(1),
-            CardCornerRadius: new CornerRadius(14),
+            CardCornerRadius: new CornerRadius(16),
             CardPadding: new Thickness(14, 10, 14, 10),
             CardMargin: new Thickness(64, 0, 0, 10),
             HeaderVisibility: Visibility.Visible,
@@ -4676,7 +4882,7 @@ public partial class MainWindow : Window
                 Background = BrushFromHex("#0D131E"),
                 BorderBrush = BrushFromHex("#1E3A5F"),
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(11),
                 Child = MarkdownChatRenderer.BuildRichMessage(summaryMarkdown)
             }
         };
@@ -4689,7 +4895,7 @@ public partial class MainWindow : Window
             CardBackground: BrushFromHex("#0F1724"),
             CardBorder: BrushFromHex("#1D3557"),
             CardBorderThickness: new Thickness(3, 1, 1, 1),
-            CardCornerRadius: new CornerRadius(10),
+            CardCornerRadius: new CornerRadius(14),
             CardPadding: new Thickness(12, 7, 12, 7),
             CardMargin: new Thickness(0, 2, 0, 10),
             HeaderVisibility: Visibility.Collapsed,
@@ -4713,7 +4919,7 @@ public partial class MainWindow : Window
                 Background = BrushFromHex("#11141B"),
                 BorderBrush = BrushFromHex("#232834"),
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(9),
+                CornerRadius = new CornerRadius(12),
                 Child = MarkdownChatRenderer.BuildRichMessage(thoughtText)
             }
         };
@@ -4726,7 +4932,7 @@ public partial class MainWindow : Window
             CardBackground: BrushFromHex("#10131B"),
             CardBorder: BrushFromHex("#242B3A"),
             CardBorderThickness: new Thickness(3, 1, 1, 1),
-            CardCornerRadius: new CornerRadius(9),
+            CardCornerRadius: new CornerRadius(14),
             CardPadding: new Thickness(12, 7, 12, 7),
             CardMargin: new Thickness(0, 0, 0, 8),
             HeaderVisibility: Visibility.Collapsed,
@@ -4768,7 +4974,7 @@ public partial class MainWindow : Window
             CardBackground: BrushFromHex(bgHex),
             CardBorder: BrushFromHex(borderHex),
             CardBorderThickness: new Thickness(3, 1, 1, 1),
-            CardCornerRadius: new CornerRadius(9),
+            CardCornerRadius: new CornerRadius(14),
             CardPadding: new Thickness(12, 8, 12, 8),
             CardMargin: new Thickness(0, 0, 0, 8),
             HeaderVisibility: Visibility.Visible,
