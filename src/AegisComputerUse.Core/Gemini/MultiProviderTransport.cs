@@ -1095,6 +1095,45 @@ public sealed partial class MultiProviderTransport : IDisposable
             yield break;
 
         yield return (
+            "focus_window",
+            "Bring an already-open application window to the foreground by any part of its title or app name (e.g. 'Chrome', 'Telegram', 'Word', 'VS Code', 'Firefox', 'Yandex'). Always use this instead of clicking taskbar icons.",
+            new JsonObject
+            {
+                ["type"] = "object",
+                ["properties"] = new JsonObject
+                {
+                    ["window_title"] = new JsonObject { ["type"] = "string", ["description"] = "Window title keyword or application name from Visible Open Windows" }
+                },
+                ["required"] = new JsonArray { "window_title" }
+            });
+
+        yield return (
+            "move_recent_downloads",
+            "Wait for active browser/app downloads to finish and move newly downloaded files from the system Downloads folder directly into the user's target destination_folder without opening File Explorer.",
+            new JsonObject
+            {
+                ["type"] = "object",
+                ["properties"] = new JsonObject
+                {
+                    ["destination_folder"] = new JsonObject { ["type"] = "string", ["description"] = "Full target folder path requested by the user (e.g. 'D:\\Тервер')" }
+                },
+                ["required"] = new JsonArray { "destination_folder" }
+            });
+
+        yield return (
+            "list_folder_files",
+            "Check the list of files inside a user-requested folder or Downloads folder without opening File Explorer.",
+            new JsonObject
+            {
+                ["type"] = "object",
+                ["properties"] = new JsonObject
+                {
+                    ["folder_path"] = new JsonObject { ["type"] = "string", ["description"] = "Full folder path to inspect" }
+                },
+                ["required"] = new JsonArray { "folder_path" }
+            });
+
+        yield return (
             "navigate",
             "Open an http/https website URL directly in the user's default web browser (e.g. 'https://www.youtube.com' or 'https://www.youtube.com/results?search_query=...'). ALWAYS use this directly when asked to open or visit a website—never open File Explorer or hunt taskbar icons.",
             new JsonObject
@@ -1472,8 +1511,16 @@ public sealed partial class MultiProviderTransport : IDisposable
             }
             if (string.IsNullOrWhiteSpace(text) && calls.Count == 0 && !string.IsNullOrWhiteSpace(thought))
             {
-                text = thought.Trim();
-                rawParts.Add(new JsonObject { ["text"] = text });
+                string finishReason = choicesEl[0].TryGetProperty("finish_reason", out var frEl) && frEl.ValueKind == JsonValueKind.String
+                    ? frEl.GetString() ?? string.Empty
+                    : string.Empty;
+
+                // Do NOT dump raw unexecuted chain-of-thought into text when finish_reason == "length" truncated the model mid-reasoning before tool_calls!
+                if (!string.Equals(finishReason, "length", StringComparison.OrdinalIgnoreCase))
+                {
+                    text = thought.Trim();
+                    rawParts.Add(new JsonObject { ["text"] = text });
+                }
             }
         }
 
@@ -1655,7 +1702,9 @@ public sealed partial class MultiProviderTransport : IDisposable
         if (!canSendImages &&
             TryFindLatestImageInHistory(history, out _, out string? latestB64))
         {
-            visualBridgeDigest = await NativeScreenOcrService.ExtractPixelOcrMapFromBase64Async(latestB64, ct).ConfigureAwait(false);
+            visualBridgeDigest = await NativeScreenOcrService
+                .ExtractPixelOcrMapFromBase64Async(latestB64, ct, options.CaptureBounds)
+                .ConfigureAwait(false);
         }
 
         var (initialPayload, hadImagesInHistory) = BuildOpenRouterPayload(
@@ -1663,12 +1712,14 @@ public sealed partial class MultiProviderTransport : IDisposable
 
         try
         {
-            return await PostOpenRouterJsonAsync(apiKey, endpoint, initialPayload, ct).ConfigureAwait(false);
+            var res = await PostOpenRouterJsonAsync(apiKey, endpoint, initialPayload, ct).ConfigureAwait(false);
+            return await RecoverIfOpenRouterTruncatedBeforeToolCallAsync(apiKey, endpoint, initialPayload, res, ct).ConfigureAwait(false);
         }
         catch (GeminiApiException ex) when (ex.StatusCode == 400 && initialPayload.ContainsKey("reasoning"))
         {
             initialPayload.Remove("reasoning");
-            return await PostOpenRouterJsonAsync(apiKey, endpoint, initialPayload, ct).ConfigureAwait(false);
+            var res = await PostOpenRouterJsonAsync(apiKey, endpoint, initialPayload, ct).ConfigureAwait(false);
+            return await RecoverIfOpenRouterTruncatedBeforeToolCallAsync(apiKey, endpoint, initialPayload, res, ct).ConfigureAwait(false);
         }
         catch (GeminiApiException ex) when (canSendImages && hadImagesInHistory &&
                                             ex.StatusCode is 400 or 404 or 415 or 422 or 500 or 502 or 503)
@@ -1680,7 +1731,9 @@ public sealed partial class MultiProviderTransport : IDisposable
             if (visualBridgeDigest is null &&
                 TryFindLatestImageInHistory(history, out _, out string? fbB64))
             {
-                visualBridgeDigest = await NativeScreenOcrService.ExtractPixelOcrMapFromBase64Async(fbB64, ct).ConfigureAwait(false);
+                visualBridgeDigest = await NativeScreenOcrService
+                    .ExtractPixelOcrMapFromBase64Async(fbB64, ct, options.CaptureBounds)
+                    .ConfigureAwait(false);
             }
 
             var (textUiPayload, _) = BuildOpenRouterPayload(
@@ -1688,12 +1741,14 @@ public sealed partial class MultiProviderTransport : IDisposable
 
             try
             {
-                return await PostOpenRouterJsonAsync(apiKey, endpoint, textUiPayload, ct).ConfigureAwait(false);
+                var res = await PostOpenRouterJsonAsync(apiKey, endpoint, textUiPayload, ct).ConfigureAwait(false);
+                return await RecoverIfOpenRouterTruncatedBeforeToolCallAsync(apiKey, endpoint, textUiPayload, res, ct).ConfigureAwait(false);
             }
             catch (GeminiApiException exReason) when (exReason.StatusCode == 400 && textUiPayload.ContainsKey("reasoning"))
             {
                 textUiPayload.Remove("reasoning");
-                return await PostOpenRouterJsonAsync(apiKey, endpoint, textUiPayload, ct).ConfigureAwait(false);
+                var res = await PostOpenRouterJsonAsync(apiKey, endpoint, textUiPayload, ct).ConfigureAwait(false);
+                return await RecoverIfOpenRouterTruncatedBeforeToolCallAsync(apiKey, endpoint, textUiPayload, res, ct).ConfigureAwait(false);
             }
             catch (GeminiApiException ex2) when (ex2.StatusCode is 400 or 404 or 500 or 502 or 503 && textUiPayload.ContainsKey("tools"))
             {
@@ -1728,7 +1783,7 @@ public sealed partial class MultiProviderTransport : IDisposable
         string? cachedUiMap = null;
         if (!includeImages && !string.IsNullOrWhiteSpace(visualBridgeDigest))
         {
-            cachedUiMap = "[Visual Screen OCR & Pixel Analysis]\n" + visualBridgeDigest.Trim() + "\n\n" + Win32Interop.BuildLiveDesktopUiContext();
+            cachedUiMap = "[Visual Screen OCR & Pixel Analysis]\n" + visualBridgeDigest.Trim() + "\n\n" + Win32Interop.BuildLiveDesktopUiContext(options.CaptureBounds);
         }
 
         foreach (JsonNode node in history)
@@ -1766,7 +1821,7 @@ public sealed partial class MultiProviderTransport : IDisposable
                         {
                             if (fp is JsonObject fpo && fpo["inlineData"] is JsonObject nestedImg)
                             {
-                                AppendOpenRouterImageOrUiMap(nestedImg, includeImages, contentParts, textOnly, ref cachedUiMap, ref hadImagesInHistory, ref messageHasAttachedImage);
+                                AppendOpenRouterImageOrUiMap(nestedImg, includeImages, options.CaptureBounds, contentParts, textOnly, ref cachedUiMap, ref hadImagesInHistory, ref messageHasAttachedImage);
                             }
                         }
                     }
@@ -1784,7 +1839,7 @@ public sealed partial class MultiProviderTransport : IDisposable
                     }
                     else if (po["inlineData"] is JsonObject idObj)
                     {
-                        AppendOpenRouterImageOrUiMap(idObj, includeImages, contentParts, textOnly, ref cachedUiMap, ref hadImagesInHistory, ref messageHasAttachedImage);
+                        AppendOpenRouterImageOrUiMap(idObj, includeImages, options.CaptureBounds, contentParts, textOnly, ref cachedUiMap, ref hadImagesInHistory, ref messageHasAttachedImage);
                     }
                 }
 
@@ -1800,7 +1855,7 @@ public sealed partial class MultiProviderTransport : IDisposable
                     // Also attach compact Live Windows & Browser DOM Screen Map alongside image_url so Vision models get exact (x, y) coordinates too!
                     if (options.EnableComputerUse)
                     {
-                        cachedUiMap ??= Win32Interop.BuildLiveDesktopUiContext();
+                        cachedUiMap ??= Win32Interop.BuildLiveDesktopUiContext(options.CaptureBounds);
                         contentParts.Add(new JsonObject { ["type"] = "text", ["text"] = cachedUiMap });
                     }
                     messages.Add(new JsonObject { ["role"] = "user", ["content"] = contentParts });
@@ -1868,7 +1923,7 @@ public sealed partial class MultiProviderTransport : IDisposable
                         {
                             if (fp is JsonObject fpo && fpo["inlineData"] is JsonObject nestedImg)
                             {
-                                AppendOpenRouterImageOrUiMap(nestedImg, includeImages, postToolContentParts, postToolTextOnly, ref cachedUiMap, ref hadImagesInHistory, ref postToolHasImage);
+                                AppendOpenRouterImageOrUiMap(nestedImg, includeImages, options.CaptureBounds, postToolContentParts, postToolTextOnly, ref cachedUiMap, ref hadImagesInHistory, ref postToolHasImage);
                             }
                         }
                     }
@@ -1879,7 +1934,7 @@ public sealed partial class MultiProviderTransport : IDisposable
                     postToolContentParts.Insert(0, new JsonObject { ["type"] = "text", ["text"] = "Current live screen state after action:" });
                     if (options.EnableComputerUse)
                     {
-                        cachedUiMap ??= Win32Interop.BuildLiveDesktopUiContext();
+                        cachedUiMap ??= Win32Interop.BuildLiveDesktopUiContext(options.CaptureBounds);
                         postToolContentParts.Add(new JsonObject { ["type"] = "text", ["text"] = cachedUiMap });
                     }
                     messages.Add(new JsonObject { ["role"] = "user", ["content"] = postToolContentParts });
@@ -1896,7 +1951,7 @@ public sealed partial class MultiProviderTransport : IDisposable
             ["model"] = safeModel,
             ["messages"] = messages,
             ["temperature"] = options.EnableComputerUse ? 0.15 : 0.5,
-            ["max_tokens"] = options.EnableComputerUse ? 1024 : 4096
+            ["max_tokens"] = options.EnableComputerUse ? 3072 : 4096
         };
 
         // Keep hybrid reasoning models (Nemotron 3.5 Super VL, Nemotron Omni, Gemma 4, DeepSeek R1) fast & decisive during desktop automation
@@ -1937,6 +1992,7 @@ public sealed partial class MultiProviderTransport : IDisposable
     private static void AppendOpenRouterImageOrUiMap(
         JsonObject idObj,
         bool includeImages,
+        Win32Interop.RECT? captureBounds,
         JsonArray contentParts,
         StringBuilder textOnly,
         ref string? cachedUiMap,
@@ -1960,7 +2016,7 @@ public sealed partial class MultiProviderTransport : IDisposable
         }
         else
         {
-            cachedUiMap ??= Win32Interop.BuildLiveDesktopUiContext();
+            cachedUiMap ??= Win32Interop.BuildLiveDesktopUiContext(captureBounds);
             if (textOnly.Length > 0) textOnly.AppendLine();
             textOnly.Append(cachedUiMap);
         }
@@ -2074,8 +2130,16 @@ public sealed partial class MultiProviderTransport : IDisposable
             }
             if (string.IsNullOrWhiteSpace(text) && calls.Count == 0 && !string.IsNullOrWhiteSpace(thought))
             {
-                text = thought.Trim();
-                rawParts.Add(new JsonObject { ["text"] = text });
+                string finishReason = choicesEl[0].TryGetProperty("finish_reason", out var frEl) && frEl.ValueKind == JsonValueKind.String
+                    ? frEl.GetString() ?? string.Empty
+                    : string.Empty;
+
+                // Do NOT dump raw unexecuted chain-of-thought into text when finish_reason == "length" truncated the model mid-reasoning before tool_calls!
+                if (!string.Equals(finishReason, "length", StringComparison.OrdinalIgnoreCase))
+                {
+                    text = thought.Trim();
+                    rawParts.Add(new JsonObject { ["text"] = text });
+                }
             }
         }
 
@@ -2095,6 +2159,36 @@ public sealed partial class MultiProviderTransport : IDisposable
         };
 
         return new GeminiTurnResponse(text, calls, rawModelContent, thought, usage);
+    }
+
+    private async Task<GeminiTurnResponse> RecoverIfOpenRouterTruncatedBeforeToolCallAsync(
+        SealedSecret apiKey,
+        Uri endpoint,
+        JsonObject basePayload,
+        GeminiTurnResponse initial,
+        CancellationToken ct)
+    {
+        // If internal reasoning consumed max_tokens (finish_reason=="length") so both Text and FunctionCalls came back empty,
+        // retry once with larger token ceiling and minimal/disabled reasoning so the model immediately emits its tool_calls!
+        if (initial.FunctionCalls.Count > 0 || !string.IsNullOrWhiteSpace(initial.Text) || string.IsNullOrWhiteSpace(initial.ThoughtText))
+            return initial;
+
+        if (!basePayload.ContainsKey("tools"))
+            return initial;
+
+        var retryPayload = (JsonObject)basePayload.DeepClone();
+        retryPayload["max_tokens"] = 4096;
+        retryPayload["reasoning"] = new JsonObject { ["effort"] = "none" };
+
+        try
+        {
+            return await PostOpenRouterJsonAsync(apiKey, endpoint, retryPayload, ct).ConfigureAwait(false);
+        }
+        catch (GeminiApiException ex) when (ex.StatusCode == 400)
+        {
+            retryPayload.Remove("reasoning");
+            return await PostOpenRouterJsonAsync(apiKey, endpoint, retryPayload, ct).ConfigureAwait(false);
+        }
     }
 
     public void Dispose()

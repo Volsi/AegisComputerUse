@@ -235,6 +235,61 @@ public static class Win32Interop
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SetForegroundWindow(IntPtr hWnd);
 
+    public const int SW_RESTORE = 9;
+
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, [MarshalAs(UnmanagedType.Bool)] bool fAttach);
+
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern int SHGetKnownFolderPath(in Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
+
+    private static readonly Guid FolderIdDownloads = new("374DE290-123F-4565-9164-39C4925E467B");
+
+    public static string? TryGetSystemDownloadsFolder()
+    {
+        IntPtr pszPath = IntPtr.Zero;
+        try
+        {
+            if (SHGetKnownFolderPath(in FolderIdDownloads, 0, IntPtr.Zero, out pszPath) == 0 && pszPath != IntPtr.Zero)
+            {
+                return Marshal.PtrToStringUni(pszPath);
+            }
+        }
+        catch { }
+        finally
+        {
+            if (pszPath != IntPtr.Zero)
+                Marshal.FreeCoTaskMem(pszPath);
+        }
+        return null;
+    }
+
     [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -432,6 +487,341 @@ public static class Win32Interop
         return len > 0 ? sb.ToString(0, len) : string.Empty;
     }
 
+    public static bool IsCurrentProcessOrHelperWindow(IntPtr hWnd)
+    {
+        if (hWnd == IntPtr.Zero) return false;
+        GetWindowThreadProcessId(hWnd, out uint pid);
+        if (pid == (uint)Environment.ProcessId)
+            return true;
+
+        string title = GetWindowTitle(hWnd);
+        if (title.Contains("Aegis Gateway", StringComparison.OrdinalIgnoreCase) ||
+            title.Contains("Antigravity Gateway", StringComparison.OrdinalIgnoreCase) ||
+            title.Contains("Aegis Computer Use", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return false;
+    }
+
+    public static string GetWindowProcessName(IntPtr hWnd)
+    {
+        if (hWnd == IntPtr.Zero) return string.Empty;
+        try
+        {
+            GetWindowThreadProcessId(hWnd, out uint pid);
+            if (pid == 0) return string.Empty;
+            using var proc = Process.GetProcessById((int)pid);
+            return proc.ProcessName ?? string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    public static bool BringWindowToFrontReliable(IntPtr targetHwnd)
+    {
+        if (targetHwnd == IntPtr.Zero || !IsWindow(targetHwnd))
+            return false;
+
+        try
+        {
+            if (IsIconic(targetHwnd))
+            {
+                ShowWindow(targetHwnd, SW_RESTORE);
+            }
+
+            IntPtr fg = GetForegroundWindow();
+            if (fg == targetHwnd)
+                return true;
+
+            uint currentThread = GetCurrentThreadId();
+            uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out _) : 0;
+            uint targetThread = GetWindowThreadProcessId(targetHwnd, out _);
+
+            bool attachedFg = false;
+            bool attachedTarget = false;
+            try
+            {
+                if (fgThread != 0 && fgThread != currentThread)
+                    attachedFg = AttachThreadInput(currentThread, fgThread, true);
+                if (targetThread != 0 && targetThread != currentThread && targetThread != fgThread)
+                    attachedTarget = AttachThreadInput(currentThread, targetThread, true);
+
+                BringWindowToTop(targetHwnd);
+                SetForegroundWindow(targetHwnd);
+            }
+            finally
+            {
+                if (attachedTarget) AttachThreadInput(currentThread, targetThread, false);
+                if (attachedFg) AttachThreadInput(currentThread, fgThread, false);
+            }
+
+            return GetForegroundWindow() == targetHwnd;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static readonly (string CyrStem, string LatTarget)[] UniversalAppPhoneticStems =
+    [
+        ("хром", "chrome"), ("гугл", "chrome"), ("яндекс", "browser"), ("опер", "opera"),
+        ("брейв", "brave"), ("вивальд", "vivaldi"), ("фаерфокс", "firefox"), ("мозилл", "firefox"),
+        ("эдж", "msedge"), ("телеграм", "telegram"), ("дискорд", "discord"), ("ватсап", "whatsapp"),
+        ("слак", "slack"), ("стим", "steam"), ("спотиф", "spotify"), ("обсидиан", "obsidian"),
+        ("фигм", "figma"), ("блендер", "blender"), ("фотошоп", "photoshop"), ("иллюстрат", "illustrator"),
+        ("ворд", "winword"), ("эксел", "excel"), ("пауэрпоинт", "powerpnt"), ("аутлук", "outlook"),
+        ("блокнот", "notepad"), ("проводник", "explorer"), ("терминал", "windowsterminal"),
+        ("студи", "devenv"), ("райдер", "rider"), ("вскод", "code"), ("постман", "postman"),
+        ("акробат", "acrobat"), ("телега", "telegram")
+    ];
+
+    private static readonly HashSet<string> BrowserProcessNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "chrome", "msedge", "firefox", "opera", "brave", "vivaldi", "browser", "yandex", "arc", "waterfox", "zen", "thorium", "floorp"
+    };
+
+    private static readonly HashSet<string> PromptStopWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "открыт", "открыта", "открыто", "открыты", "открой", "закрой", "найди", "найти", "скачай", "скачать",
+        "сохрани", "сохранить", "перенеси", "скопируй", "папка", "папку", "папке", "папки", "путь", "пути",
+        "файл", "файлы", "файлов", "фото", "фотографии", "картинки", "изображения", "тетради", "тетрадь",
+        "экран", "экране", "окно", "окне", "программа", "программе", "приложение", "приложении", "сейчас",
+        "нужно", "надо", "чтобы", "которые", "который", "которая", "котором", "которой", "через", "после",
+        "сделай", "сделать", "нажми", "кликни", "перейди", "зайди", "посмотри", "проверь", "список", "текст"
+    };
+
+    private static int ScoreWindowAgainstTokens(string titleLower, string procLower, string cls, string rawQueryLower, IReadOnlyList<string> tokens)
+    {
+        int score = 0;
+
+        if (!string.IsNullOrEmpty(rawQueryLower) && rawQueryLower.Length <= 64)
+        {
+            if (titleLower.Equals(rawQueryLower, StringComparison.Ordinal)) score += 140;
+            else if (titleLower.Contains(rawQueryLower, StringComparison.Ordinal)) score += 95;
+            if (!string.IsNullOrEmpty(procLower) && procLower.Equals(rawQueryLower, StringComparison.Ordinal)) score += 110;
+        }
+
+        foreach (string tok in tokens)
+        {
+            if (tok.Length < 2) continue;
+
+            if (tok is "браузер" or "браузере" or "browser")
+            {
+                if (BrowserProcessNames.Contains(procLower)) score += 80;
+                continue;
+            }
+
+            if (titleLower.Contains(tok, StringComparison.Ordinal)) score += 65;
+            if (!string.IsNullOrEmpty(procLower) && (procLower.Contains(tok, StringComparison.Ordinal) || tok.Contains(procLower, StringComparison.Ordinal)))
+                score += 70;
+
+            // Inflection-tolerant stem match (>=4 chars handles Russian cases: "яндексе"->"яндекс", "блендере"->"блендер", "обсидиане"->"обсидиан", etc.)
+            if (tok.Length >= 5)
+            {
+                string stem = tok[..Math.Max(4, tok.Length - 2)];
+                if (titleLower.Contains(stem, StringComparison.Ordinal)) score += 45;
+                if (!string.IsNullOrEmpty(procLower) && procLower.Contains(stem, StringComparison.Ordinal)) score += 50;
+            }
+
+            foreach (var (cyrStem, latTarget) in UniversalAppPhoneticStems)
+            {
+                if (tok.StartsWith(cyrStem, StringComparison.Ordinal))
+                {
+                    if (procLower.Contains(latTarget, StringComparison.Ordinal) || titleLower.Contains(latTarget, StringComparison.Ordinal))
+                        score += 85;
+                    else if (latTarget == "telegram" && BrowserProcessNames.Contains(procLower))
+                        score += 30;
+                }
+            }
+
+            if ((tok.StartsWith("проводник", StringComparison.Ordinal) || tok == "explorer") && cls == "CabinetWClass")
+                score += 80;
+        }
+
+        return score;
+    }
+
+    private static List<string> ExtractAppQueryTokens(string text, bool stripFilePaths)
+    {
+        string cleaned = text.ToLowerInvariant();
+        if (stripFilePaths)
+        {
+            // Strip explicit Windows drive paths (e.g. D:\Тервер\...) so destination folder names aren't confused with source app names
+            cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, @"[a-zа-я]:\\[^\s,"";'<>|]*", " ");
+        }
+
+        var result = new List<string>(12);
+        var sb = new StringBuilder();
+        foreach (char ch in cleaned)
+        {
+            if (char.IsLetterOrDigit(ch) || ch is '+' or '#' or '-' or '_')
+            {
+                sb.Append(ch);
+            }
+            else if (sb.Length > 0)
+            {
+                FlushToken(sb, result);
+            }
+        }
+        if (sb.Length > 0) FlushToken(sb, result);
+        return result;
+
+        static void FlushToken(StringBuilder b, List<string> list)
+        {
+            string tok = b.ToString().Trim('-', '_');
+            b.Clear();
+            if (tok.Length >= 3 && !PromptStopWords.Contains(tok) && !list.Contains(tok))
+                list.Add(tok);
+        }
+    }
+
+    public static bool TryFocusWindowByQuery(string? query, out string matchedDescription)
+    {
+        matchedDescription = string.Empty;
+        if (string.IsNullOrWhiteSpace(query))
+            return false;
+
+        string q = query.Trim().ToLowerInvariant();
+        List<string> tokens = ExtractAppQueryTokens(q, stripFilePaths: false);
+        if (tokens.Count == 0 && q.Length >= 2)
+            tokens.Add(q);
+
+        IntPtr bestHwnd = IntPtr.Zero;
+        int bestScore = 0;
+        string bestDesc = string.Empty;
+
+        EnumWindows((hWnd, _) =>
+        {
+            if (!IsWindowVisible(hWnd) || IsCurrentProcessOrHelperWindow(hWnd))
+                return true;
+
+            string title = GetWindowTitle(hWnd).Trim();
+            if (string.IsNullOrWhiteSpace(title) || title == "Program Manager")
+                return true;
+
+            string cls = GetWindowClassName(hWnd);
+            if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd")
+                return true;
+
+            bool iconic = IsIconic(hWnd);
+            if (!iconic && GetWindowRect(hWnd, out var wr))
+            {
+                if ((wr.Right - wr.Left) < 80 || (wr.Bottom - wr.Top) < 60)
+                    return true;
+            }
+
+            string proc = GetWindowProcessName(hWnd);
+            int score = ScoreWindowAgainstTokens(title.ToLowerInvariant(), proc.ToLowerInvariant(), cls, q, tokens);
+            if (score > 0 && !iconic) score += 10;
+
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestHwnd = hWnd;
+                bestDesc = string.IsNullOrEmpty(proc) ? title : $"{title} ({proc})";
+            }
+            return true;
+        }, IntPtr.Zero);
+
+        if (bestHwnd == IntPtr.Zero || bestScore <= 0)
+            return false;
+
+        BringWindowToFrontReliable(bestHwnd);
+        matchedDescription = bestDesc;
+        return true;
+    }
+
+    public static bool TryAutoFocusMentionedWindowFromPrompt(string? userPrompt, out string focusedDescription)
+    {
+        focusedDescription = string.Empty;
+        if (string.IsNullOrWhiteSpace(userPrompt))
+            return false;
+
+        // Only auto-raise when Aegis itself currently holds foreground focus (because user just typed in Aegis)
+        IntPtr fg = GetForegroundWindow();
+        if (fg != IntPtr.Zero && !IsCurrentProcessOrHelperWindow(fg))
+            return false;
+
+        List<string> tokens = ExtractAppQueryTokens(userPrompt, stripFilePaths: true);
+        if (tokens.Count == 0)
+            return false;
+
+        IntPtr bestHwnd = IntPtr.Zero;
+        int bestScore = 0;
+        string bestDesc = string.Empty;
+
+        EnumWindows((hWnd, _) =>
+        {
+            if (!IsWindowVisible(hWnd) || IsCurrentProcessOrHelperWindow(hWnd))
+                return true;
+
+            string title = GetWindowTitle(hWnd).Trim();
+            if (string.IsNullOrWhiteSpace(title) || title == "Program Manager")
+                return true;
+
+            string cls = GetWindowClassName(hWnd);
+            if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd")
+                return true;
+
+            bool iconic = IsIconic(hWnd);
+            if (!iconic && GetWindowRect(hWnd, out var wr))
+            {
+                if ((wr.Right - wr.Left) < 100 || (wr.Bottom - wr.Top) < 80)
+                    return true;
+            }
+
+            string proc = GetWindowProcessName(hWnd);
+            int score = ScoreWindowAgainstTokens(title.ToLowerInvariant(), proc.ToLowerInvariant(), cls, string.Empty, tokens);
+            if (score >= 45)
+            {
+                if (!iconic) score += 10;
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestHwnd = hWnd;
+                    bestDesc = string.IsNullOrEmpty(proc) ? title : $"{title} ({proc})";
+                }
+            }
+            return true;
+        }, IntPtr.Zero);
+
+        if (bestHwnd == IntPtr.Zero || bestScore < 45)
+            return false;
+
+        BringWindowToFrontReliable(bestHwnd);
+        focusedDescription = bestDesc;
+        return true;
+    }
+
+    private static IntPtr FindTopmostNonAegisWindow()
+    {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((hWnd, _) =>
+        {
+            if (!IsWindowVisible(hWnd) || IsIconic(hWnd) || IsCurrentProcessOrHelperWindow(hWnd))
+                return true;
+
+            string cls = GetWindowClassName(hWnd);
+            if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd")
+                return true;
+
+            string title = GetWindowTitle(hWnd).Trim();
+            if (string.IsNullOrWhiteSpace(title) || title == "Program Manager")
+                return true;
+
+            if (!GetWindowRect(hWnd, out var wr) || (wr.Right - wr.Left) < 100 || (wr.Bottom - wr.Top) < 80)
+                return true;
+
+            found = hWnd;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
+
     public static string BuildLiveDesktopUiContext(RECT? targetBounds = null)
     {
         try
@@ -456,22 +846,30 @@ public static class Win32Interop
                 return (Math.Clamp((int)Math.Round(cx), 0, 1000), Math.Clamp((int)Math.Round(cy), 0, 1000));
             }
 
-            var sb = new StringBuilder(2048);
+            var sb = new StringBuilder(3072);
             sb.AppendLine("[Live Windows Screen UI Map — Browser DOM + Exact Coordinates 0..1000]");
 
             IntPtr fg = GetForegroundWindow();
-            IntPtr ownMainHwnd = Process.GetCurrentProcess().MainWindowHandle;
-            if (fg != IntPtr.Zero && GetWindowRect(fg, out var fgRect))
+            if (fg == IntPtr.Zero || IsCurrentProcessOrHelperWindow(fg))
+            {
+                IntPtr topTarget = FindTopmostNonAegisWindow();
+                if (topTarget != IntPtr.Zero)
+                    fg = topTarget;
+            }
+
+            if (fg != IntPtr.Zero && !IsCurrentProcessOrHelperWindow(fg) && GetWindowRect(fg, out var fgRect))
             {
                 string fgTitle = GetWindowTitle(fg);
+                string fgProc = GetWindowProcessName(fg);
                 var (fcx, fcy) = NormalizeCenter(fgRect);
-                sb.AppendLine($"Active Window: \"{fgTitle}\" center=({fcx},{fcy})");
+                string procSuffix = string.IsNullOrEmpty(fgProc) ? string.Empty : $" (app: {fgProc})";
+                sb.AppendLine($"Active Window: \"{fgTitle}\"{procSuffix} center=({fcx},{fcy})");
 
-                // 1. Fast time-bounded Windows UI Automation DOM/Accessibility scan (captures Chrome/Edge/YouTube/Web Quizzes/WPF/Electron buttons, links, inputs & text!)
+                // 1. Fast time-bounded Windows UI Automation DOM/Accessibility scan (captures Chrome/Edge/Telegram/YouTube/Web Quizzes/WPF/Electron buttons, photos, links, inputs & text!)
                 int uiaCount = 0;
-                if (fg != ownMainHwnd && !IsLikelySensitiveTitle(fgTitle))
+                if (!IsLikelySensitiveTitle(fgTitle))
                 {
-                    string uiaBlock = TryExtractUiAutomationMap(fg, vx, vy, vw, vh, out uiaCount);
+                    string uiaBlock = TryExtractUiAutomationMap(fg, fgRect, vx, vy, vw, vh, out uiaCount);
                     if (!string.IsNullOrWhiteSpace(uiaBlock))
                     {
                         sb.AppendLine(uiaBlock);
@@ -510,19 +908,23 @@ public static class Win32Interop
             }
 
             int topCount = 0;
-            sb.AppendLine("Visible Open Windows:");
+            sb.AppendLine("Visible Open Windows (use focus_window to switch cleanly without clicking taskbar):");
             EnumWindows((hWnd, _) =>
             {
                 if (topCount >= 12) return false;
-                if (!IsWindowVisible(hWnd) || hWnd == ownMainHwnd) return true;
+                if (!IsWindowVisible(hWnd) || IsCurrentProcessOrHelperWindow(hWnd)) return true;
                 string title = GetWindowTitle(hWnd).Trim();
                 if (string.IsNullOrWhiteSpace(title) || title == "Program Manager") return true;
+                string cls = GetWindowClassName(hWnd);
+                if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd") return true;
                 if (!GetWindowRect(hWnd, out var wr)) return true;
                 if ((wr.Right - wr.Left) < 40 || (wr.Bottom - wr.Top) < 30) return true;
 
+                string proc = GetWindowProcessName(hWnd);
                 if (title.Length > 70) title = title[..67] + "...";
                 var (wx, wy) = NormalizeCenter(wr);
-                sb.AppendLine($"  - \"{title}\" center=({wx},{wy})");
+                string procTag = string.IsNullOrEmpty(proc) ? string.Empty : $" [{proc}]";
+                sb.AppendLine($"  - \"{title}\"{procTag} center=({wx},{wy})");
                 topCount++;
                 return true;
             }, IntPtr.Zero);
@@ -547,7 +949,7 @@ public static class Win32Interop
                title.Contains("пароль", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string TryExtractUiAutomationMap(IntPtr fgHwnd, int vx, int vy, int vw, int vh, out int extractedCount)
+    private static string TryExtractUiAutomationMap(IntPtr fgHwnd, RECT fgRect, int vx, int vy, int vw, int vh, out int extractedCount)
     {
         extractedCount = 0;
         try
@@ -555,17 +957,102 @@ public static class Win32Interop
             var task = Task.Run(() =>
             {
                 var sw = Stopwatch.StartNew();
-                var lines = new List<string>(64);
+                var highPriorityLines = new List<string>(48);
+                var normalLines = new List<string>(64);
+                var sidebarChatLines = new List<string>(12);
                 var seen = new HashSet<string>(StringComparer.Ordinal);
+                var seenPhotoBuckets = new HashSet<string>(StringComparer.Ordinal);
 
                 AutomationElement? root = AutomationElement.FromHandle(fgHwnd);
-                if (root is null) return lines;
+                if (root is null) return new List<string>();
 
+                int winLeft = fgRect.Left;
+                int winWidth = Math.Max(100, fgRect.Right - fgRect.Left);
+                int winHeight = Math.Max(100, fgRect.Bottom - fgRect.Top);
+                double leftSidebarCutoffX = winLeft + winWidth * 0.35;
+
+                // 1. Fast universal photo/media/thumbnail & scrollable container scan across ANY desktop or web application (WPF, Win32, Qt, Electron, Browsers, Viewers, Office, IDEs)
+                try
+                {
+                    AutomationElement? contentContainer = root.FindFirst(
+                        TreeScope.Descendants,
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document)) ?? root;
+
+                    if (sw.ElapsedMilliseconds < 150)
+                    {
+                        var cRect = contentContainer.Current.BoundingRectangle;
+                        double cTop = cRect.IsEmpty ? fgRect.Top + 48 : cRect.Top;
+                        double cBottom = cRect.IsEmpty ? fgRect.Bottom : cRect.Bottom;
+                        double cW = cRect.IsEmpty ? winWidth : Math.Max(100, cRect.Width);
+                        double cH = cRect.IsEmpty ? winHeight : Math.Max(100, cRect.Height);
+
+                        AutomationElementCollection imgs = contentContainer.FindAll(
+                            TreeScope.Descendants,
+                            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Image));
+
+                        int offscreenAbove = 0;
+                        int offscreenBelow = 0;
+                        int onscreenPhotos = 0;
+
+                        foreach (AutomationElement img in imgs)
+                        {
+                            if (sw.ElapsedMilliseconds > 185) break;
+                            try
+                            {
+                                var ir = img.Current.BoundingRectangle;
+                                if (ir.IsEmpty || ir.Width < 68 || ir.Height < 68) continue;
+                                if (ir.Width >= cW * 0.90 && ir.Height >= cH * 0.80) continue;
+
+                                bool inViewportY = ir.Bottom > cTop + 8 && ir.Top < cBottom - 8;
+                                if (!img.Current.IsOffscreen && inViewportY)
+                                {
+                                    double cxRaw = (ir.Left + ir.Width * 0.5 - vx) / vw * 1000.0;
+                                    double cyRaw = (ir.Top + ir.Height * 0.5 - vy) / vh * 1000.0;
+                                    if (cxRaw is >= -5 and <= 1005 && cyRaw is >= -5 and <= 1005)
+                                    {
+                                        int nx = Math.Clamp((int)Math.Round(cxRaw), 0, 1000);
+                                        int ny = Math.Clamp((int)Math.Round(cyRaw), 0, 1000);
+                                        string bucket = $"{nx / 24}:{ny / 24}";
+                                        if (seenPhotoBuckets.Add(bucket) && onscreenPhotos < 18)
+                                        {
+                                            string imgName = (img.Current.Name ?? string.Empty).Replace('\r', ' ').Replace('\n', ' ').Trim();
+                                            if (string.IsNullOrWhiteSpace(imgName)) imgName = "Image / Media item";
+                                            if (imgName.Length > 60) imgName = imgName[..57] + "...";
+                                            highPriorityLines.Add($"  • [Image {(int)ir.Width}x{(int)ir.Height}] \"{imgName}\" at ({nx},{ny})");
+                                            onscreenPhotos++;
+                                        }
+                                    }
+                                }
+                                else if (ir.Left >= leftSidebarCutoffX - 30)
+                                {
+                                    if (ir.Bottom <= cTop + 12) offscreenAbove++;
+                                    else if (ir.Top >= cBottom - 12) offscreenBelow++;
+                                }
+                            }
+                            catch { }
+                        }
+
+                        int scrollTargetNx = Math.Clamp((int)Math.Round((winLeft + winWidth * 0.64 - vx) / vw * 1000.0), 0, 1000);
+                        int scrollTargetNy = Math.Clamp((int)Math.Round((fgRect.Top + winHeight * 0.50 - vy) / vh * 1000.0), 0, 1000);
+
+                        if (offscreenBelow > 0)
+                        {
+                            highPriorityLines.Add($"  • [OffscreenContentBelow] \"{offscreenBelow} image/media item(s) exist BELOW current view in active workspace — call scroll_at(x={scrollTargetNx}, y={scrollTargetNy}, direction='down', magnitude=7) to reveal them\" at ({scrollTargetNx},{scrollTargetNy})");
+                        }
+                        if (offscreenAbove > 0)
+                        {
+                            highPriorityLines.Add($"  • [OffscreenContentAbove] \"{offscreenAbove} image/media item(s) exist ABOVE current view in active workspace — call scroll_at(x={scrollTargetNx}, y={scrollTargetNy}, direction='up', magnitude=7) to reveal them\" at ({scrollTargetNx},{scrollTargetNy})");
+                        }
+                    }
+                }
+                catch { }
+
+                // 2. Breadth-first interactive controls & text scan across the active window
                 var queue = new Queue<(AutomationElement El, int Depth)>();
                 queue.Enqueue((root, 0));
                 int visited = 0;
 
-                while (queue.Count > 0 && lines.Count < 65 && visited < 420 && sw.ElapsedMilliseconds < 210)
+                while (queue.Count > 0 && (highPriorityLines.Count + normalLines.Count) < 88 && visited < 1350 && sw.ElapsedMilliseconds < 310)
                 {
                     var (el, depth) = queue.Dequeue();
                     visited++;
@@ -586,7 +1073,8 @@ public static class Win32Interop
                                     {
                                         int nx = Math.Clamp((int)Math.Round(cxRaw), 0, 1000);
                                         int ny = Math.Clamp((int)Math.Round(cyRaw), 0, 1000);
-                                        string roleTag = MapControlTypeShort(info.ControlType);
+                                        string clsName = info.ClassName ?? string.Empty;
+                                        string? roleTag = MapControlTypeShort(info.ControlType);
                                         string label = (info.Name ?? string.Empty).Replace('\r', ' ').Replace('\n', ' ').Trim();
 
                                         if (string.IsNullOrEmpty(label) && info.ControlType == ControlType.Edit)
@@ -594,14 +1082,78 @@ public static class Win32Interop
                                             label = info.AutomationId ?? "Input";
                                         }
 
-                                        if (roleTag is not null && (!string.IsNullOrWhiteSpace(label) || info.ControlType == ControlType.Edit || info.ControlType == ControlType.CheckBox || info.ControlType == ControlType.RadioButton))
+                                        // Detect custom clickable media containers in web messengers (e.g. div.media-inner / Album / Photo)
+                                        if (roleTag is null &&
+                                            rect.Width >= 68 && rect.Height >= 68 &&
+                                            rect.Width < winWidth * 0.88 && rect.Height < winHeight * 0.80 &&
+                                            (clsName.Contains("media-inner", StringComparison.OrdinalIgnoreCase) ||
+                                             clsName.Contains("media-photo", StringComparison.OrdinalIgnoreCase) ||
+                                             clsName.Contains("Album", StringComparison.Ordinal)))
+                                        {
+                                            string bucket = $"{nx / 24}:{ny / 24}";
+                                            if (seenPhotoBuckets.Add(bucket))
+                                            {
+                                                highPriorityLines.Add($"  • [Photo {(int)rect.Width}x{(int)rect.Height}] \"{(string.IsNullOrWhiteSpace(label) ? "Photo / Media item" : label)}\" at ({nx},{ny})");
+                                            }
+                                        }
+                                        else if (roleTag == "Photo")
+                                        {
+                                            if (rect.Width >= 68 && rect.Height >= 68 && rect.Width < winWidth * 0.88 && rect.Height < winHeight * 0.80)
+                                            {
+                                                string bucket = $"{nx / 24}:{ny / 24}";
+                                                if (seenPhotoBuckets.Add(bucket))
+                                                {
+                                                    string pName = string.IsNullOrWhiteSpace(label) ? "Photo / Image" : label;
+                                                    if (pName.Length > 60) pName = pName[..57] + "...";
+                                                    highPriorityLines.Add($"  • [Photo {(int)rect.Width}x{(int)rect.Height}] \"{pName}\" at ({nx},{ny})");
+                                                }
+                                            }
+                                        }
+                                        else if (roleTag is not null && (!string.IsNullOrWhiteSpace(label) || info.ControlType == ControlType.Edit || info.ControlType == ControlType.CheckBox || info.ControlType == ControlType.RadioButton))
                                         {
                                             if (label.Length > 75) label = label[..72] + "...";
                                             string stateBadge = TryReadSelectionOrToggleBadge(el, info.ControlType);
-                                            string dedupKey = $"{roleTag}:{label}:{nx / 8}:{ny / 8}";
+
+                                            bool isLeftSidebarNavRow =
+                                                winWidth >= 520 &&
+                                                rect.Right <= leftSidebarCutoffX + 24 &&
+                                                rect.Height <= 96 &&
+                                                (info.ControlType == ControlType.ListItem ||
+                                                 info.ControlType == ControlType.TreeItem ||
+                                                 clsName.Contains("ListItem", StringComparison.OrdinalIgnoreCase) ||
+                                                 clsName.Contains("TreeItem", StringComparison.OrdinalIgnoreCase) ||
+                                                 clsName.Contains("sidebar", StringComparison.OrdinalIgnoreCase) ||
+                                                 clsName.Contains("nav", StringComparison.OrdinalIgnoreCase) ||
+                                                 clsName.Contains("fullName", StringComparison.OrdinalIgnoreCase) ||
+                                                 clsName.Contains("chat-item", StringComparison.OrdinalIgnoreCase));
+
+                                            string effectiveRole = isLeftSidebarNavRow ? "LeftSidebarNav" : (roleTag + stateBadge);
+                                            string dedupKey = $"{effectiveRole}:{label}:{nx / 8}:{ny / 8}";
                                             if (seen.Add(dedupKey))
                                             {
-                                                lines.Add($"  • [{roleTag}{stateBadge}] \"{label}\" at ({nx},{ny})");
+                                                string line = $"  • [{effectiveRole}] \"{label}\" at ({nx},{ny})";
+                                                bool isActionPriority =
+                                                    info.ControlType == ControlType.MenuItem ||
+                                                    label.Contains("Download", StringComparison.OrdinalIgnoreCase) ||
+                                                    label.Contains("Скачать", StringComparison.OrdinalIgnoreCase) ||
+                                                    label.Contains("Save", StringComparison.OrdinalIgnoreCase) ||
+                                                    label.Contains("Сохран", StringComparison.OrdinalIgnoreCase) ||
+                                                    label.Contains("Close", StringComparison.OrdinalIgnoreCase) ||
+                                                    label.Contains("Закрыть", StringComparison.OrdinalIgnoreCase) ||
+                                                    label.Contains("Next", StringComparison.OrdinalIgnoreCase) ||
+                                                    label.Contains("Previous", StringComparison.OrdinalIgnoreCase);
+
+                                                if (isActionPriority)
+                                                    highPriorityLines.Add(line);
+                                                else if (isLeftSidebarNavRow)
+                                                {
+                                                    if (sidebarChatLines.Count < 8)
+                                                        sidebarChatLines.Add(line);
+                                                }
+                                                else
+                                                {
+                                                    normalLines.Add(line);
+                                                }
                                             }
                                         }
                                     }
@@ -614,13 +1166,13 @@ public static class Win32Interop
                         }
                     }
 
-                    if (depth < 14 && sw.ElapsedMilliseconds < 200)
+                    if (depth < 16 && sw.ElapsedMilliseconds < 295)
                     {
                         try
                         {
                             AutomationElement? child = TreeWalker.ControlViewWalker.GetFirstChild(el);
                             int siblings = 0;
-                            while (child is not null && siblings < 45 && sw.ElapsedMilliseconds < 205)
+                            while (child is not null && siblings < 65 && sw.ElapsedMilliseconds < 300)
                             {
                                 queue.Enqueue((child, depth + 1));
                                 siblings++;
@@ -631,13 +1183,17 @@ public static class Win32Interop
                     }
                 }
 
-                return lines;
+                var combined = new List<string>(highPriorityLines.Count + normalLines.Count + sidebarChatLines.Count);
+                combined.AddRange(highPriorityLines);
+                combined.AddRange(normalLines);
+                combined.AddRange(sidebarChatLines);
+                return combined;
             });
 
-            if (task.Wait(250) && task.Result.Count > 0)
+            if (task.Wait(350) && task.Result.Count > 0)
             {
                 extractedCount = task.Result.Count;
-                return "Interactive Elements & Visible Text on Active Screen:\n" + string.Join("\n", task.Result);
+                return "Interactive Elements & Visible Media/Text on Active Screen:\n" + string.Join("\n", task.Result);
             }
         }
         catch
@@ -660,6 +1216,11 @@ public static class Win32Interop
         if (ct == ControlType.TabItem) return "Tab";
         if (ct == ControlType.MenuItem) return "Menu";
         if (ct == ControlType.ListItem) return "Item";
+        if (ct == ControlType.TreeItem) return "TreeItem";
+        if (ct == ControlType.DataItem) return "Row";
+        if (ct == ControlType.Slider) return "Slider";
+        if (ct == ControlType.SplitButton) return "Button";
+        if (ct == ControlType.Image) return "Photo";
         if (ct == ControlType.Text) return "Text";
         return null;
     }

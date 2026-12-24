@@ -365,6 +365,25 @@ public sealed class InputAutomationService : IInputAutomationService
                 SendKeyCombination("alt+right");
                 return "Navigated forward (Alt+Right)";
 
+            case "focus_window":
+            case "switch_window":
+            {
+                string query = args.TryGetProperty("window_title", out var wtEl)
+                    ? wtEl.GetString() ?? string.Empty
+                    : (args.TryGetProperty("query", out var qEl) ? qEl.GetString() ?? string.Empty : string.Empty);
+
+                if (string.IsNullOrWhiteSpace(query))
+                    return "focus_window requires a non-empty 'window_title' parameter.";
+
+                if (Win32Interop.TryFocusWindowByQuery(query, out string matchedDesc))
+                {
+                    await Task.Delay(90, ct).ConfigureAwait(false);
+                    return $"Brought window '{matchedDesc}' to foreground.";
+                }
+
+                return $"No visible open window matched '{query}'. Check 'Visible Open Windows' in the UI Map for exact titles.";
+            }
+
             default:
                 throw new NotSupportedException($"Unsupported action '{functionName}'.");
         }

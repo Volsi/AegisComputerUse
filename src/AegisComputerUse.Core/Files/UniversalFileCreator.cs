@@ -20,6 +20,7 @@ public sealed record CreatedFileResult(
 public sealed class UniversalFileCreator
 {
     private readonly SafeFileSandbox _sandbox;
+    public string SandboxRoot => _sandbox.SandboxRoot;
 
     public UniversalFileCreator(SafeFileSandbox sandbox)
     {

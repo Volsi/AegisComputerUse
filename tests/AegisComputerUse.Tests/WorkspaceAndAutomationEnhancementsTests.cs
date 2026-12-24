@@ -438,6 +438,142 @@ public sealed class WorkspaceAndAutomationEnhancementsTests : IDisposable
         Assert.Contains("Live Screenshot Pixel OCR", ocrMap!, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task NemotronTruncatedReasoningRecovery_DoesNotDumpHalfThought_RetriesAndExecutesFocusWindow()
+    {
+        var requestBodies = new List<string>();
+        var orHandler = new InspectingHttpHandler((_, body) =>
+        {
+            requestBodies.Add(body);
+            if (requestBodies.Count == 1)
+            {
+                // Simulate Nemotron hitting finish_reason=="length" mid-reasoning before emitting tool_calls
+                return """
+                {
+                  "choices": [
+                    {
+                      "finish_reason": "length",
+                      "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "reasoning": "Давайте кликну на кнопку скачивания..."
+                      }
+                    }
+                  ],
+                  "usage": { "prompt_tokens": 500, "completion_tokens": 3072, "total_tokens": 3572 }
+                }
+                """;
+            }
+
+            if (requestBodies.Count == 2)
+            {
+                // Automatic recovery call with effort="none" and max_tokens=4096 emits real tool_calls!
+                return """
+                {
+                  "choices": [
+                    {
+                      "finish_reason": "tool_calls",
+                      "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                          {
+                            "id": "call_fw_1",
+                            "type": "function",
+                            "function": {
+                              "name": "focus_window",
+                              "arguments": "{\"window_title\":\"Browser\"}"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ],
+                  "usage": { "prompt_tokens": 510, "completion_tokens": 40, "total_tokens": 550 }
+                }
+                """;
+            }
+
+            return """
+            {
+              "choices": [
+                {
+                  "finish_reason": "stop",
+                  "message": {
+                    "role": "assistant",
+                    "content": "Окно сфокусировано, файлы сохранены."
+                  }
+                }
+              ],
+              "usage": { "prompt_tokens": 560, "completion_tokens": 25, "total_tokens": 585 }
+            }
+            """;
+        });
+
+        using var geminiClient = new GeminiApiClient(new StubHttpHandler([]));
+        using var multiTransport = new MultiProviderTransport(orHandler);
+        var inputStub = new RecordingInputStub();
+        var sandbox = new SafeFileSandbox(_tempDir);
+        var policy = new ActionSecurityPolicyOptions { MinActionIntervalMs = 0, BlockSensitiveForegroundWindows = false };
+        var agent = new ComputerUseAgent(
+            geminiClient,
+            new StubScreenCapture(),
+            inputStub,
+            new ActionSecurityGuard(policy),
+            new UniversalFileCreator(sandbox),
+            policy,
+            multiTransport);
+
+        using var secret = SealedSecret.Create("sk-or-v1-test-nemotron-recover".AsSpan());
+        var history = new List<JsonNode>();
+        string answer = await agent.RunTurnAsync(
+            secret,
+            "В открытом браузере скачай файлы в папку " + Path.Combine(_tempDir, "Out"),
+            [],
+            history,
+            new GeminiRequestOptions(
+                Model: "nvidia/nemotron-3.5-super-vl:free",
+                ThinkingLevel: "MEDIUM",
+                ToolMode: ComputerUseToolMode.FunctionCallingFallback,
+                EnableComputerUse: true,
+                EnableFileCreation: true,
+                Provider: AiProviderKind.OpenRouter),
+            _ => Task.FromResult(true),
+            _ => { },
+            CancellationToken.None);
+
+        Assert.Equal(3, requestBodies.Count);
+        Assert.Contains("\"max_tokens\":3072", requestBodies[0], StringComparison.Ordinal);
+        Assert.Contains("\"focus_window\"", requestBodies[0], StringComparison.Ordinal);
+        Assert.Contains("\"move_recent_downloads\"", requestBodies[0], StringComparison.Ordinal);
+        Assert.Contains("\"list_folder_files\"", requestBodies[0], StringComparison.Ordinal);
+        Assert.Contains("\"effort\":\"none\"", requestBodies[1], StringComparison.Ordinal);
+        Assert.Single(inputStub.Actions);
+        Assert.StartsWith("focus_window(", inputStub.Actions[0], StringComparison.Ordinal);
+        Assert.Equal("Окно сфокусировано, файлы сохранены.", answer);
+    }
+
+    [Fact]
+    public void DownloadTransferService_AuthorizesOnlyUserSpecifiedPaths_AndBlocksSystemLocations()
+    {
+        string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        Assert.True(DownloadTransferService.IsForbiddenSystemPath(winDir));
+        Assert.True(DownloadTransferService.IsForbiddenSystemPath(Path.Combine(winDir, "System32")));
+        Assert.True(DownloadTransferService.IsForbiddenSystemPath(@"C:\"));
+        Assert.True(DownloadTransferService.IsForbiddenSystemPath(@"C:\Users\test\.gemini\config"));
+
+        string userTarget = Path.Combine(_tempDir, "Тервер");
+        Assert.False(DownloadTransferService.IsForbiddenSystemPath(userTarget));
+        Assert.True(DownloadTransferService.IsPathExplicitlyAuthorizedByUserPrompt(
+            userTarget,
+            $"Скачай фотографии в папку по пути {userTarget}",
+            sandboxRoot: null));
+        Assert.False(DownloadTransferService.IsPathExplicitlyAuthorizedByUserPrompt(
+            Path.Combine(_tempDir, "UnmentionedFolder"),
+            $"Скачай фотографии в папку по пути {userTarget}",
+            sandboxRoot: null));
+    }
+
     private sealed class StubScreenCapture : IScreenCaptureService
     {
         private static readonly byte[] TinyPng = Convert.FromBase64String(

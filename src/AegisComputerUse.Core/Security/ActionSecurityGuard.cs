@@ -314,6 +314,23 @@ public sealed partial class ActionSecurityGuard
             case "create_file":
                 return new ActionPolicyDecision(ActionVerdict.Allow, "Validated by SafeFileSandbox.", functionName);
 
+            case "focus_window":
+            case "switch_window":
+            {
+                string query = args.TryGetProperty("window_title", out var wtEl)
+                    ? wtEl.GetString() ?? string.Empty
+                    : (args.TryGetProperty("query", out var qEl) ? qEl.GetString() ?? string.Empty : string.Empty);
+                if (string.IsNullOrWhiteSpace(query) || query.Length > 200)
+                    return new ActionPolicyDecision(ActionVerdict.Block, "Invalid window_title in focus_window.", functionName);
+                if (IsSensitiveWindowTitle(query))
+                    return new ActionPolicyDecision(ActionVerdict.RequireConfirmation, $"Focusing sensitive window '{query}' requires confirmation.", $"{functionName}({query})");
+                return new ActionPolicyDecision(ActionVerdict.Allow, "OK", $"{functionName}({query})");
+            }
+
+            case "move_recent_downloads":
+            case "list_folder_files":
+                return new ActionPolicyDecision(ActionVerdict.Allow, "Validated by DownloadTransferService.", functionName);
+
             default:
                 return new ActionPolicyDecision(ActionVerdict.Block, $"Unknown/unapproved tool action '{functionName}'.", functionName);
         }

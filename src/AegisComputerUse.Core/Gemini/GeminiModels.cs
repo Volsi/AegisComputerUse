@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
+using AegisComputerUse.Core.Native;
 
 namespace AegisComputerUse.Core.Gemini;
 
@@ -232,7 +233,8 @@ public sealed record GeminiRequestOptions(
     ComputerUseToolMode ToolMode = ComputerUseToolMode.Auto,
     bool EnableComputerUse = true,
     bool EnableFileCreation = true,
-    AiProviderKind Provider = AiProviderKind.GoogleGemini);
+    AiProviderKind Provider = AiProviderKind.GoogleGemini,
+    Win32Interop.RECT? CaptureBounds = null);
 
 public sealed record GeminiFunctionCall(
     string Name,
